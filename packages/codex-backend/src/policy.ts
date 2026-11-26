@@ -1,0 +1,155 @@
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import type { Binding, CapabilityReport } from '@radar/contracts';
+import type { AppServerClient } from './client.js';
+import { BackendError, type Wire } from './protocol.js';
+
+export const gatewayPath = fileURLToPath(new URL('../../gateway/dist/stdio.js', import.meta.url));
+export const gatewayTools = ['read_evidence', 'report_gap', 'request_finish', 'submit_evidence'];
+export type Inventory = {
+  config: Wire;
+  servers: Wire[];
+  skills: Wire[];
+  hooks: Wire[];
+  profiles: Wire[];
+};
+export type InventoryView = Pick<CapabilityReport, 'inherited' | 'effective_config'>;
+export function webMode(role: Binding['role']) {
+  return role === 'surfer' || role === 'researcher' ? 'live' : 'disabled';
+}
+export function restrictions(
+  role: Binding['role'],
+  model: string,
+  reasoning: string,
+  skillPaths: string[] = [],
+) {
+  const values = [
+    'approval_policy="never"',
+    'sandbox_mode="read-only"',
+    'features.hooks=false',
+    'features.plugins=false',
+    'features.apps=false',
+    'features.multi_agent=false',
+    'model=' + JSON.stringify(model),
+    'model_reasoning_effort=' + JSON.stringify(reasoning),
+    'web_search=' + JSON.stringify(webMode(role)),
+  ];
+  if (skillPaths.length)
+    values.push(
+      'skills.config=[' +
+        skillPaths.map((p) => '{path=' + JSON.stringify(p) + ',enabled=false}').join(',') +
+        ']',
+    );
+  return values.flatMap((v) => ['-c', v]);
+}
+async function pages(
+  client: AppServerClient,
+  method: 'mcpServerStatus/list' | 'permissionProfile/list',
+  params: Wire,
+) {
+  const rows: Wire[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const result = await client.request(method, { ...params, cursor });
+    rows.push(...result.data);
+    cursor = result.nextCursor;
+    if (cursor && seen.has(cursor)) throw new BackendError('protocol', 'Repeated inventory cursor');
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return rows;
+}
+export async function inventory(
+  client: AppServerClient,
+  cwd: string,
+  threadId?: string,
+): Promise<Inventory> {
+  const [config, servers, hooks, skills, profiles] = await Promise.all([
+    client.request('config/read', { cwd, includeLayers: false }),
+    pages(client, 'mcpServerStatus/list', { threadId, detail: 'full' }),
+    client.request('hooks/list', { cwds: [cwd], threadId }),
+    client.request('skills/list', { cwds: [cwd] }),
+    pages(client, 'permissionProfile/list', { cwd }),
+  ]);
+  const one = (result: Wire, key: string) => {
+    const row = result.data.find((e: Wire) => resolve(e.cwd) === resolve(cwd));
+    if (!row || row.errors.length || row.warnings?.length)
+      throw new BackendError('policy', 'Incomplete ' + key + ' inventory');
+    return row[key];
+  };
+  return {
+    config: config.config,
+    servers,
+    hooks: one(hooks, 'hooks'),
+    skills: one(skills, 'skills'),
+    profiles,
+  };
+}
+function configuredServers(view: Inventory) {
+  const entries = view.config.mcp_servers ?? {};
+  if (typeof entries !== 'object' || Array.isArray(entries))
+    throw new BackendError('protocol', 'Invalid MCP config');
+  return Object.keys(entries);
+}
+export function inheritedOverrides(data: Inventory) {
+  // Disable each inherited entry before creating a worker thread. Reject a colliding gateway.
+  const names = new Set([...configuredServers(data), ...data.servers.map((s) => s.name)]);
+  if (names.has('radar')) throw new BackendError('policy', 'Inherited gateway name collision');
+  return [...names].flatMap((n) => ['-c', 'mcp_servers.' + JSON.stringify(n) + '.enabled=false']);
+}
+export function summarize(before: Inventory, after: Inventory): InventoryView {
+  const entries = new Map<string, boolean>();
+  for (const data of [before, after]) {
+    for (const s of configuredServers(data))
+      entries.set(
+        'mcp/' + s,
+        after.config.mcp_servers?.[s]?.enabled === false &&
+          !after.servers.some((r) => r.name === s && r.runtimeStatus !== 'disabled'),
+      );
+    for (const s of data.servers)
+      entries.set(
+        'mcp/' + s.name,
+        !after.servers.some((r) => r.name === s.name && r.runtimeStatus !== 'disabled'),
+      );
+    for (const h of data.hooks)
+      entries.set('hook/' + h.key, !after.hooks.some((r) => r.key === h.key && r.enabled));
+    for (const s of data.skills)
+      entries.set('skill/' + s.name, !after.skills.some((r) => r.name === s.name && r.enabled));
+    for (const p of data.profiles) entries.set('permission/' + p.id, !p.allowed);
+  }
+  const keys = ['model', 'model_reasoning_effort', 'sandbox_mode', 'approval_policy', 'web_search'];
+  return {
+    inherited: [...entries].map(([name, blocked]) => ({ name, blocked })),
+    effective_config: Object.fromEntries(keys.map((k) => [k, after.config[k] ?? null])),
+  };
+}
+export function enforce(data: Inventory, role: Binding['role'], model: string, effort: string) {
+  const c = data.config;
+  if (
+    c.sandbox_mode !== 'read-only' ||
+    c.approval_policy !== 'never' ||
+    c.web_search !== webMode(role) ||
+    c.model !== model ||
+    c.model_reasoning_effort !== effort
+  )
+    throw new BackendError('policy', 'Effective role configuration mismatch');
+  if (data.skills.some((s) => s.enabled) || data.hooks.some((h) => h.enabled))
+    throw new BackendError('policy', 'Inherited hooks or skills still enabled');
+  for (const key of configuredServers(data))
+    if (key !== 'radar' && c.mcp_servers[key]?.enabled !== false)
+      throw new BackendError('policy', 'Inherited MCP configuration still enabled');
+  const servers = data.servers.filter((s) => s.runtimeStatus !== 'disabled');
+  const gateway = servers.find((s) => s.name === 'radar');
+  if (
+    servers.length !== 1 ||
+    !gateway ||
+    gateway.toolsError ||
+    gateway.runtimeStatus !== 'connected' ||
+    gateway.pluginId ||
+    gateway.httpOrigin ||
+    JSON.stringify(Object.keys(gateway.tools).sort()) !== JSON.stringify(gatewayTools) ||
+    gateway.resources.length ||
+    gateway.resourceTemplates.length
+  )
+    throw new BackendError('policy', 'Effective MCP tools differ from gateway allowlist');
+}
