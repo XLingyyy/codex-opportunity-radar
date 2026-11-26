@@ -1,0 +1,120 @@
+{
+  "rules_version": "default-v1",
+  "currency": "CNY",
+  "money_unit": "fen",
+  "timezone": "Asia/Shanghai",
+  "dimensions": {
+    "demand": {
+      "max": 25,
+      "tiers": [
+        { "tier": 0, "points": 0, "anchor": "无付费依据" },
+        { "tier": 1, "points": 5, "anchor": "只有关注或讨论热度" },
+        { "tier": 2, "points": 13, "anchor": "有明确的付费询单" },
+        { "tier": 3, "points": 20, "anchor": "有可信的可比交易" },
+        { "tier": 4, "points": 25, "anchor": "本机会自有可重复付费" }
+      ]
+    },
+    "timing": {
+      "max": 15,
+      "tiers": [
+        { "tier": 0, "points": 0, "anchor": "已过期或无时效依据" },
+        { "tier": 1, "points": 8, "anchor": "需求活跃但期限一般" },
+        { "tier": 2, "points": 15, "anchor": "短期付费窗口明确且可以进入" }
+      ]
+    },
+    "competition": {
+      "max": 15,
+      "tiers": [
+        { "tier": 0, "points": 0, "anchor": "等价低价替代密集" },
+        { "tier": 1, "points": 8, "anchor": "有替代，但差异可以验证" },
+        { "tier": 2, "points": 15, "anchor": "有界样本支持细分需求缺口" }
+      ]
+    },
+    "hourly_return": {
+      "max": 15,
+      "computed_by": "program",
+      "tiers": [
+        { "tier": 0, "points": 0, "anchor": "非正或未知" },
+        { "tier": 1, "points": 5, "anchor": "保守估算的单位人工小时收益低于参考时薪" },
+        { "tier": 2, "points": 10, "anchor": "保守估算至少达到参考时薪" },
+        { "tier": 3, "points": 15, "anchor": "保守估算至少达到参考时薪的 2 倍" }
+      ]
+    },
+    "acquisition": {
+      "max": 10,
+      "tiers": [
+        { "tier": 0, "points": 0, "anchor": "获客路径未知" },
+        { "tier": 1, "points": 5, "anchor": "可以触达相关客群，但转化未知" },
+        { "tier": 2, "points": 10, "anchor": "有合规、可重复的获客记录" }
+      ]
+    },
+    "delivery": {
+      "max": 10,
+      "tiers": [
+        { "tier": 0, "points": 0, "anchor": "交付受阻" },
+        { "tier": 1, "points": 5, "anchor": "只有部分能力或素材通过验证" },
+        { "tier": 2, "points": 10, "anchor": "已用现有资源实测交付" }
+      ]
+    },
+    "automation": {
+      "max": 5,
+      "tiers": [
+        { "tier": 0, "points": 0, "anchor": "全人工" },
+        { "tier": 1, "points": 3, "anchor": "可以用模板处理部分步骤" },
+        { "tier": 2, "points": 5, "anchor": "交付已标准化且可以重复" }
+      ]
+    },
+    "aftercare": {
+      "max": 5,
+      "tiers": [
+        { "tier": 0, "points": 0, "anchor": "售后负担高且不可控" },
+        { "tier": 1, "points": 3, "anchor": "可以约束返工范围" },
+        { "tier": 2, "points": 5, "anchor": "验收清晰且实测售后负担低" }
+      ]
+    }
+  },
+  "unknown_dimension_points": 0,
+  "grades": [
+    { "grade": "S", "min_score": 85 },
+    { "grade": "A", "min_score": 70 },
+    { "grade": "B", "min_score": 55 },
+    { "grade": "C", "min_score": 0 }
+  ],
+  "recommendation": {
+    "min_score": 70,
+    "min_evidence_level": "E2",
+    "require_independent_review": true,
+    "require_all_veto_pass": true,
+    "reviewer_verdict": "supports_action"
+  },
+  "veto_checks": {
+    "legality": "是否违法，或需要未持有的资质、许可",
+    "privacy": "是否需要收集、处理或泄露他人的个人信息",
+    "ip": "是否侵犯著作权、商标或其他知识产权",
+    "platform": "是否违反目标平台的规则或服务条款",
+    "honesty": "宣传和交付是否可以做到不夸大、不误导"
+  },
+  "evidence_levels": {
+    "E0": "尚属推测。客观时间与技术事实不能单独支持付费",
+    "E1": "已观察到关注或讨论，需要说明所属市场与人群",
+    "E2": "买家明确询价、购买或找人代做。挂售、浏览、求免费指引不能升到此级",
+    "E3": "与目标服务可比的可信市场成交，须有交易字段或可核对的独立确认。预算或卖家自报不够",
+    "E4": "本机会自身的真实付费订单（需要本地脱敏收款事件，AI 阶段不可达）",
+    "E5": "至少两位独立客户的可比订单，扣除退款、直接支出和人工后仍分别盈利（AI 阶段不可达）"
+  },
+  "max_ai_evidence_level": "E3",
+  "cost_assumptions": [
+    {
+      "assumption_id": "reference_hourly_labor",
+      "value": 6000,
+      "unit": "fen_per_hour",
+      "source": "default-v1 规则默认值，工作区可覆盖"
+    },
+    {
+      "assumption_id": "initial_prep",
+      "value": 60,
+      "unit": "minutes",
+      "source": "default-v1 规则默认值，工作区可覆盖"
+    }
+  ]
+}
