@@ -1,7 +1,9 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/codex-backend" },
+    {
+      "path": "packages/codex-backend"
+    },
     {
       "path": "packages/contracts"
     },
@@ -13,6 +15,12 @@
     },
     {
       "path": "packages/mock-api"
+    },
+    {
+      "path": "apps/desktop/tsconfig.main.json"
+    },
+    {
+      "path": "apps/desktop/tsconfig.preload.json"
     }
   ]
 }

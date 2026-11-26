@@ -69,6 +69,25 @@ function writeDurable(path: string, data: string | Buffer) {
   }
 }
 
+export function readWorkspaceManifest(directory: string) {
+  const manifestPath = join(directory, 'manifest.json');
+  const manifest = existsSync(manifestPath)
+    ? manifestSchema.parse(JSON.parse(readFileSync(manifestPath, 'utf8')))
+    : undefined;
+  if (
+    manifest &&
+    [
+      manifest.format_version,
+      manifest.min_reader_version,
+      manifest.min_writer_version,
+      manifest.projection_version,
+    ].some((v) => v > 1)
+  ) {
+    throw new Error('Unsupported workspace version');
+  }
+  return manifest;
+}
+
 export class JsonlEventStore implements EventStore {
   private readonly events: Envelope[] = [];
   private readonly byKey = new Map<string, Envelope>();
@@ -98,21 +117,7 @@ export class JsonlEventStore implements EventStore {
   }
 
   private load() {
-    const manifestPath = join(this.dir, 'manifest.json');
-    const manifest = existsSync(manifestPath)
-      ? manifestSchema.parse(JSON.parse(readFileSync(manifestPath, 'utf8')))
-      : undefined;
-    if (
-      manifest &&
-      [
-        manifest.format_version,
-        manifest.min_reader_version,
-        manifest.min_writer_version,
-        manifest.projection_version,
-      ].some((v) => v > 1)
-    ) {
-      throw new Error('Unsupported workspace version');
-    }
+    const manifest = readWorkspaceManifest(this.dir);
     const path = join(this.dir, 'events.jsonl');
     this.fd = openSync(path, 'a+', 0o600);
     const bytes = readFileSync(this.fd);

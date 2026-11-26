@@ -1,0 +1,284 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  decisionSchema,
+  eventSchema,
+  externalUrlSchema,
+  id as idSchema,
+  materialSchema,
+  runConfigSchema,
+  type CapabilityReport,
+  type Decision,
+  type Envelope,
+  type ManualMaterial,
+  type RadarApi,
+  type RunConfig,
+} from '@radar/contracts';
+import { CodexWorkerLauncher, capabilityGates, type Command } from '@radar/codex-backend';
+import {
+  WorkspaceWriter,
+  readWorkspaceManifest,
+  Scheduler,
+  discoveryOpportunity,
+  opportunityDetail,
+  manualTasks,
+  emptyProjection,
+  project,
+  type WorkerLauncher,
+} from '@radar/core';
+import { Capabilities, saveJson } from './capabilities.js';
+import { RecentWorkspaces, forbidden, info, UserError, type Recent } from './workspaces.js';
+
+type Launcher = WorkerLauncher & {
+  close(): void;
+  updateCapability(report: CapabilityReport, cmd?: Command): void;
+};
+type LauncherOptions = ConstructorParameters<typeof CodexWorkerLauncher>[0];
+interface HostOptions {
+  data: string;
+  excluded: string[];
+  choose: (create: boolean) => Promise<string | null>;
+  external: (url: string) => Promise<void>;
+  capabilities: Pick<Capabilities, 'cached' | 'check'>;
+  launcher?: (options: LauncherOptions) => Launcher;
+  log?: (kind: string, id: string) => void;
+}
+interface Session {
+  entry: Recent;
+  writer: WorkspaceWriter;
+  scheduler: Scheduler;
+  launcher: Launcher;
+  view: ReturnType<typeof emptyProjection>;
+}
+export class DesktopHost implements RadarApi {
+  private recent: RecentWorkspaces;
+  private session?: Session;
+  private queue = Promise.resolve();
+  private closing = false;
+  constructor(private options: HostOptions) {
+    this.recent = new RecentWorkspaces(options.data);
+  }
+  private serial<T>(fn: () => Promise<T>) {
+    const result = this.queue.then(fn);
+    this.queue = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+  private current() {
+    if (!this.session || this.closing) throw new UserError('尚未打开工作区');
+    return this.session;
+  }
+  async restore() {
+    const last = this.recent.list()[0];
+    if (last)
+      await this.openWorkspace({ kind: 'recent', workspace_id: last.workspace_id }).catch(() => {});
+  }
+  async getWorkspace() {
+    return this.session ? info(this.session.entry) : null;
+  }
+  async listRecentWorkspaces() {
+    return this.recent.list();
+  }
+  async forgetRecentWorkspace(id: string) {
+    this.recent.forget(id);
+  }
+  async openWorkspace(input: Parameters<RadarApi['openWorkspace']>[0]) {
+    if (input.kind === 'dialog') return this.select(await this.options.choose(false), false);
+    const item = this.recent.find(input.workspace_id);
+    if (!item) throw new UserError('找不到最近工作区');
+    return this.select(item.path, false, item.workspace_id);
+  }
+  async createWorkspace() {
+    return this.select(await this.options.choose(true), true);
+  }
+  private select(path: string | null, create: boolean, expected?: string) {
+    if (!path) return Promise.resolve(null);
+    return this.serial(async () => {
+      if (this.closing) throw new UserError('应用正在关闭');
+      const cache = await this.options.capabilities.cached();
+      const directory = realpathSync.native(path);
+      if (forbidden(directory, this.options.excluded))
+        throw new UserError('请选择临时目录和应用目录以外的位置');
+      if (this.session?.scheduler.activeAttempts(this.session.entry.workspace_id).length)
+        throw new UserError('请先取消运行，再切换工作区');
+      if (create && readdirSync(directory).length) throw new UserError('新建工作区需要空目录');
+      if (!create) {
+        try {
+          if (!readWorkspaceManifest(directory)) throw new Error('Missing manifest');
+        } catch {
+          throw new UserError('所选目录没有可读的工作区清单');
+        }
+      }
+      if (this.closing) throw new UserError('应用正在关闭');
+      this.release();
+      const writer = WorkspaceWriter.open(directory);
+      let launcher: Launcher | undefined, scheduler: Scheduler | undefined;
+      try {
+        const identity = join(directory, 'workspace-id.json');
+        // Historical runs already carry the identity needed to settle recovered attempts.
+        const history = writer.readFrom(1);
+        const prior = history.find((e) => e.event_type === 'RunScheduled')?.payload;
+        const legacy =
+          prior && typeof prior === 'object' && !Array.isArray(prior)
+            ? prior.workspace_id
+            : undefined;
+        const workspace_id = idSchema.parse(
+          existsSync(identity)
+            ? JSON.parse(readFileSync(identity, 'utf8'))
+            : (legacy ?? randomUUID()),
+        );
+        if ((expected && expected !== workspace_id) || (legacy && legacy !== workspace_id))
+          throw new UserError('工作区标识不匹配');
+        if (!existsSync(identity)) saveJson(identity, workspace_id);
+        const view = history.reduce(project, emptyProjection());
+        writer.onAppend((event) => {
+          project(view, event);
+          this.options.log?.(event.event_type, event.event_id);
+        });
+        mkdirSync(this.options.data, { recursive: true, mode: 0o700 });
+        const endpoint = await writer.listen(this.options.data);
+        const options: LauncherOptions = {
+          workspace: directory,
+          endpoint: () => endpoint,
+          command: cache.cmd,
+          report: cache.report,
+          settle: (...args) => scheduler!.settle(...args),
+          onError: (binding, kind) =>
+            this.options.log?.(typeof kind === 'string' ? kind : 'backend', binding.attempt_id),
+        };
+        launcher = this.options.launcher?.(options) ?? new CodexWorkerLauncher(options);
+        scheduler = new Scheduler({ [workspace_id]: writer }, launcher, { concurrency: 3 });
+        const entry = { workspace_id, path: directory, last_opened_at: new Date().toISOString() };
+        this.recent.remember(entry);
+        this.session = { entry, writer, scheduler, launcher, view };
+        return info(entry);
+      } catch (error) {
+        scheduler?.close();
+        launcher?.close();
+        writer.close();
+        throw error;
+      }
+    });
+  }
+  private release() {
+    const s = this.session;
+    if (!s) return;
+    this.session = undefined;
+    s.scheduler.close();
+    s.launcher.close();
+    s.writer.close();
+  }
+  async listOpportunities() {
+    return structuredClone([...this.current().view.opportunities.values()]);
+  }
+  async getOpportunity(id: string) {
+    return structuredClone(opportunityDetail(this.current().view, id));
+  }
+  async getRun(id: string) {
+    return structuredClone(this.current().view.runs.get(id) ?? null);
+  }
+  async createRun(input: RunConfig) {
+    return this.serial(async () => {
+      const s = this.current(),
+        config = runConfigSchema.parse(input);
+      const cache = await this.options.capabilities.cached();
+      this.current();
+      s.launcher.updateCapability(cache.report, cache.cmd);
+      if (!cache.report.enabled?.research || !capabilityGates(cache.report.checks).research)
+        throw new UserError('请先在‘能力与权限’中完成检查');
+      if (config.mode === 'discovery') {
+        const item = discoveryOpportunity(s.view, config.topic);
+        s.writer.append({
+          stream_id: item.opportunity_id,
+          event_type: 'OpportunityRegistered',
+          payload: item,
+          idempotency_key: randomUUID(),
+        });
+        config.opportunity_id = item.opportunity_id;
+      }
+      const id = s.scheduler.start(s.entry.workspace_id, config);
+      return structuredClone(s.view.runs.get(id)!);
+    });
+  }
+  async cancelRun(id: string) {
+    const s = this.current();
+    s.scheduler.cancel(s.entry.workspace_id, id);
+    return structuredClone(s.view.runs.get(id)!);
+  }
+  subscribeRun(id: string, listener: (event: Envelope) => void) {
+    const s = this.current();
+    if (!s.view.runs.has(id)) throw new UserError('找不到运行');
+    return s.writer.onAppend((event) => {
+      if (event.stream_id === id) listener(eventSchema.parse(event));
+    });
+  }
+  async listManualTasks(id?: string) {
+    return structuredClone(manualTasks(this.current().view, id));
+  }
+  async submitMaterial(input: ManualMaterial) {
+    const s = this.current(),
+      material = materialSchema.parse(input),
+      task = s.view.tasks.get(material.task_id);
+    if (task?.status !== 'pending') throw new UserError('补料任务不存在或已提交');
+    const event = s.writer.append({
+      stream_id: task.run_id,
+      event_type: 'MaterialSubmitted',
+      payload: material,
+      idempotency_key: randomUUID(),
+    });
+    return { material_id: event.event_id, confirmation: 'human_confirmed' as const };
+  }
+  async recordDecision(input: Decision) {
+    const s = this.current(),
+      decision = decisionSchema.parse(input),
+      item = s.view.opportunities.get(decision.opportunity_id);
+    if (!item) throw new UserError('找不到机会');
+    const event = s.writer.append({
+      stream_id: item.latest_run_id ?? item.opportunity_id,
+      event_type: 'DecisionRecorded',
+      payload: decision,
+      idempotency_key: randomUUID(),
+    });
+    return { event_id: event.event_id };
+  }
+  async getCapabilityReport() {
+    return (await this.options.capabilities.cached()).report;
+  }
+  async runCapabilityCheck() {
+    try {
+      return await this.options.capabilities.check();
+    } finally {
+      if (this.session) {
+        const cache = await this.options.capabilities.cached();
+        this.session?.launcher.updateCapability(cache.report, cache.cmd);
+      }
+    }
+  }
+  async openExternal(url: string) {
+    this.current();
+    await this.options.external(new URL(externalUrlSchema.parse(url)).href);
+  }
+  async close(timeout = 10000) {
+    this.closing = true;
+    await this.queue;
+    const s = this.session;
+    if (!s) return;
+    try {
+      const id = s.entry.workspace_id;
+      s.scheduler.stopStartingAttempts();
+      const activeRuns = new Set(s.scheduler.activeAttempts(id).map((binding) => binding.run_id));
+      for (const run of activeRuns) s.scheduler.cancel(id, run);
+      const until = Date.now() + timeout;
+      while (s.scheduler.activeAttempts(id).length && Date.now() < until) {
+        await delay(50);
+        s.scheduler.tick();
+      }
+    } finally {
+      this.release();
+    }
+  }
+}

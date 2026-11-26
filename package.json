@@ -14,7 +14,7 @@
     "probe": "node packages/codex-backend/dist/manual.js probe",
     "smoke:codex": "node packages/codex-backend/dist/manual.js smoke",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p tsconfig.check.json",
+    "typecheck": "tsc --noEmit -p tsconfig.check.json && tsc --noEmit -p apps/desktop/tsconfig.preload.json",
     "build": "tsc -b",
     "pretest": "npm run build",
     "lint": "eslint .",
@@ -22,7 +22,8 @@
     "format": "prettier --write .",
     "dev:renderer": "npm run dev:renderer -w @radar/desktop",
     "typecheck:renderer": "npm run typecheck -w @radar/desktop",
-    "test:renderer": "npm run build && npm run test -w @radar/desktop"
+    "test:renderer": "npm run build && npm run test -w @radar/desktop",
+    "dev": "npm run build && node apps/desktop/scripts/dev.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

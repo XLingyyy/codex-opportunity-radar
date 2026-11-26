@@ -211,7 +211,26 @@ export interface OpportunityDetail {
   runs: Run[];
   decisions: Decision[];
 }
+export const workspaceInfoSchema = z.strictObject({
+  workspace_id: id,
+  name: label,
+  display_path: z.string().min(1),
+  last_opened_at: timestamp,
+});
+export const openWorkspaceSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('dialog') }),
+  z.strictObject({ kind: z.literal('recent'), workspace_id: id }),
+]);
+export const externalUrlSchema = z.url({ protocol: /^https?$/ });
+export type WorkspaceInfo = z.infer<typeof workspaceInfoSchema>;
 export interface RadarApi {
+  getWorkspace(): Promise<WorkspaceInfo | null>;
+  listRecentWorkspaces(): Promise<WorkspaceInfo[]>;
+  openWorkspace(input: z.infer<typeof openWorkspaceSchema>): Promise<WorkspaceInfo | null>;
+  createWorkspace(): Promise<WorkspaceInfo | null>;
+  forgetRecentWorkspace(workspace_id: string): Promise<void>;
+  runCapabilityCheck(): Promise<CapabilityReport>;
+  openExternal(url: string): Promise<void>;
   listOpportunities(): Promise<Opportunity[]>;
   getOpportunity(id: string): Promise<OpportunityDetail | null>;
   getRun(id: string): Promise<Run | null>;

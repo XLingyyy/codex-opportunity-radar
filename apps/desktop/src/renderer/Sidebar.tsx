@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, Inbox, Plus, Search, Settings } from 'lucide-react';
-import type { Opportunity } from '@radar/contracts';
+import type { Opportunity, WorkspaceInfo } from '@radar/contracts';
+import type { WorkspaceAction } from './App';
 import { formatRelative, opportunityTone } from './labels';
 import { Dot } from './ui';
 
@@ -14,11 +15,19 @@ export function Logo({ size = 26 }: { size?: number }) {
   );
 }
 
+// Sentinel option values; workspace IDs never start with a colon.
+const OPEN = ':open';
+const CREATE = ':create';
+
 export function Sidebar({
   opportunities,
   selectedId,
   pendingTasks,
   mock,
+  workspace,
+  recent,
+  switchError,
+  onSwitch,
   onSelect,
   onManual,
   onSettings,
@@ -28,6 +37,10 @@ export function Sidebar({
   selectedId: string | null;
   pendingTasks: number;
   mock: boolean;
+  workspace: WorkspaceInfo;
+  recent: WorkspaceInfo[];
+  switchError: string | null;
+  onSwitch: (action: WorkspaceAction) => void;
   onSelect: (id: string) => void;
   onManual: () => void;
   onSettings: () => void;
@@ -48,12 +61,37 @@ export function Sidebar({
         <Logo />
         机会雷达
       </div>
-      <label className="select">
-        <select aria-label="工作区" defaultValue="default">
-          <option value="default">我的工作区</option>
+      <label className="select" title={workspace.display_path}>
+        <select
+          aria-label="工作区"
+          value={workspace.workspace_id}
+          onChange={(e) => {
+            const value = e.target.value;
+            if (value === OPEN) onSwitch({ kind: 'dialog' });
+            else if (value === CREATE) onSwitch({ kind: 'create' });
+            else if (value !== workspace.workspace_id)
+              onSwitch({ kind: 'recent', workspace_id: value });
+          }}
+        >
+          <option value={workspace.workspace_id}>{workspace.name}</option>
+          {recent
+            .filter((w) => w.workspace_id !== workspace.workspace_id)
+            .map((w) => (
+              <option key={w.workspace_id} value={w.workspace_id}>
+                {w.name}
+              </option>
+            ))}
+          <option disabled>──────────</option>
+          <option value={OPEN}>打开其他工作区…</option>
+          <option value={CREATE}>新建工作区…</option>
         </select>
         <ChevronDown size={16} />
       </label>
+      {switchError && (
+        <div className="side-error" role="alert">
+          {switchError}
+        </div>
+      )}
       <label className="search">
         <Search size={16} />
         <input

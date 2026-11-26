@@ -1,0 +1,40 @@
+import { type Opportunity, type ManualTaskView } from '@radar/contracts';
+import { type Projection } from './projection.js';
+
+export function discoveryOpportunity(view: Projection, topic: string): Opportunity {
+  const used = new Set([...view.opportunities.values()].map((o) => o.short_code));
+  const opportunity_id = crypto.randomUUID();
+  const digits = opportunity_id.replaceAll('-', '').toUpperCase();
+  let length = 4;
+  while (used.has('OR-' + digits.slice(0, length))) {
+    if (length === digits.length) throw new Error('Duplicate opportunity identity');
+    length++;
+  }
+  return {
+    opportunity_id,
+    short_code: 'OR-' + digits.slice(0, length),
+    title: topic,
+    status: '发现中',
+    latest_run_id: null,
+    updated_at: new Date().toISOString(),
+  };
+}
+export function opportunityDetail(view: Projection, id: string) {
+  const opportunity = view.opportunities.get(id);
+  if (!opportunity) return null;
+  return {
+    opportunity,
+    runs: [...view.runs.values()].filter((r) => r.config.opportunity_id === id).reverse(),
+    decisions: view.decisions.get(id) ?? [],
+  };
+}
+export function manualTasks(view: Projection, runId?: string): ManualTaskView[] {
+  const materials = new Map([...view.materials.values()].map((m) => [m.task_id, m]));
+  return [...view.tasks.values()]
+    .filter((t) => !runId || t.run_id === runId)
+    .map((task) => ({
+      ...task,
+      material: materials.get(task.task_id) ?? null,
+      confirmation: materials.has(task.task_id) ? 'human_confirmed' : null,
+    }));
+}

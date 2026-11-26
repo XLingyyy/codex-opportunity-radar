@@ -45,8 +45,25 @@ export class WorkspaceWriter implements EventStore {
       throw error;
     }
   }
+  private listeners = new Set<(event: Envelope) => void>();
+  onAppend(listener: (event: Envelope) => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
   append(input: Append) {
-    return this.store.append(input);
+    const known = this.store.getByIdempotencyKey(input.idempotency_key);
+    const event = this.store.append(input);
+    if (!known)
+      for (const listener of this.listeners) {
+        try {
+          listener(structuredClone(event));
+        } catch {
+          /* A disconnected observer cannot invalidate a durable commit. */
+        }
+      }
+    return event;
   }
   readFrom(seq: number) {
     return this.store.readFrom(seq);
@@ -134,6 +151,7 @@ export class WorkspaceWriter implements EventStore {
     if (this.closed) return;
     this.closed = true;
     this.tokens.clear();
+    this.listeners.clear();
     for (const socket of this.sockets) socket.destroy();
     this.server?.close();
     if (this.socketDir) rmSync(this.socketDir, { force: true, recursive: true });

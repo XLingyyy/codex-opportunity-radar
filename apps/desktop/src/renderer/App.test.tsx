@@ -1,11 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import type { RadarApi, WorkspaceInfo } from '@radar/contracts';
+import { createMockApi } from '@radar/mock-api';
 import { App } from './App';
 
 afterEach(() => {
   cleanup();
   window.location.hash = '';
+  delete window.radar;
 });
+
+const synthetic: WorkspaceInfo = {
+  workspace_id: 'ws-synthetic',
+  name: '合成工作区',
+  display_path: '~/合成工作区',
+  last_opened_at: '2026-11-26T08:00:00.000Z',
+};
 
 describe('renderer with the synthetic mock API', () => {
   it('lists opportunities and opens the first one with its pipeline', async () => {
@@ -46,5 +56,48 @@ describe('renderer with the synthetic mock API', () => {
     render(<App />);
     expect(await screen.findByText('盲审读取隔离')).toBeTruthy();
     expect(screen.getByText('盲审降级为普通复核')).toBeTruthy();
+  });
+
+  it('asks for a workspace first and opens the workbench after one is chosen', async () => {
+    const base = createMockApi();
+    const calls: string[] = [];
+    let current: WorkspaceInfo | null = null;
+    const api: RadarApi = {
+      ...base,
+      getWorkspace: async () => current,
+      listRecentWorkspaces: async () => [synthetic],
+      openWorkspace: async (input) => {
+        calls.push(input.kind === 'recent' ? 'recent:' + input.workspace_id : input.kind);
+        current = synthetic;
+        return synthetic;
+      },
+    };
+    window.radar = api;
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: '打开或新建工作区' })).toBeTruthy();
+    expect(await screen.findByText('~/合成工作区')).toBeTruthy();
+    fireEvent.click(screen.getByText('合成工作区'));
+    expect(await screen.findByRole('heading', { name: '独立开发者产品演示短片' })).toBeTruthy();
+    expect(calls).toEqual(['recent:ws-synthetic']);
+    expect((screen.getByLabelText('工作区') as HTMLSelectElement).value).toBe('ws-synthetic');
+  });
+
+  it('runs the real probe only when the user asks for a recheck', async () => {
+    const base = createMockApi();
+    let probes = 0;
+    window.radar = {
+      ...base,
+      runCapabilityCheck: async () => {
+        probes++;
+        return base.runCapabilityCheck();
+      },
+    };
+    window.location.hash = '#settings/capabilities';
+    render(<App />);
+    const button = await screen.findByRole('button', { name: '重新检查' });
+    expect(probes).toBe(0);
+    fireEvent.click(button);
+    expect(await screen.findByRole('button', { name: '重新检查' })).toBeTruthy();
+    expect(probes).toBe(1);
   });
 });

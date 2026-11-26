@@ -117,8 +117,11 @@ export function NewRunDialog({
     }
     setBusy(true);
     try {
-      await api.createRun(parsed.data);
-      onCreated(mode === 'deep_dive' ? opportunityId : null);
+      const run = await api.createRun(parsed.data);
+      // A discovery run is filed under a topic opportunity registered by the backend.
+      onCreated(
+        run.config.mode === 'deep_dive' ? opportunityId : (run.config.opportunity_id ?? null),
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

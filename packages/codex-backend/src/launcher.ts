@@ -24,7 +24,13 @@ type Owner = {
   thread_id?: string | null;
   turn_id?: string | null;
 };
-type Active = { backend: AppServerBackend; forcing: boolean; stopped: boolean; owner: Owner };
+type Active = {
+  binding: Binding;
+  backend: AppServerBackend;
+  forcing: boolean;
+  stopped: boolean;
+  owner: Owner;
+};
 export class CodexWorkerLauncher implements WorkerLauncher {
   private active = new Map<string, Active>();
   private checking = new Set<string>();
@@ -46,6 +52,13 @@ export class CodexWorkerLauncher implements WorkerLauncher {
     const tmp = path + '.' + randomUUID();
     writeFileSync(tmp, JSON.stringify(owner), { flag: 'wx', mode: 0o600 });
     renameSync(tmp, path);
+  }
+  updateCapability(report: CapabilityReport, command?: BackendOptions['command']) {
+    this.options.report = report;
+    this.options.command = command;
+  }
+  close() {
+    for (const active of this.active.values()) this.forceStopTree(active.binding);
   }
   get reviewCapability() {
     return this.options.report.enabled;
@@ -85,7 +98,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
         workOrder: { binding, ...work },
       }),
     });
-    const active = { backend, forcing: false, stopped: false, owner };
+    const active = { binding, backend, forcing: false, stopped: false, owner };
     this.active.set(binding.attempt_id, active);
     void this.run(order, active).catch((e) => this.options.onError?.(binding, e));
   }

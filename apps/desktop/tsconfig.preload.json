@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src/preload",
+    "outDir": "dist/preload",
+    "tsBuildInfoFile": "dist/preload/build.tsbuildinfo",
+    "verbatimModuleSyntax": false
+  },
+  "include": ["src/preload/**/*"],
+  "references": [
+    {
+      "path": "../../packages/contracts"
+    }
+  ]
+}

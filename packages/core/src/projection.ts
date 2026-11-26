@@ -15,6 +15,7 @@ import {
 } from '@radar/contracts';
 
 import { register, scopedLaunchIds, projectResearch, type Results } from './role-data.js';
+export { discoveryOpportunity, opportunityDetail, manualTasks } from './workbench.js';
 import { intakeAssessment } from './assessment.js';
 export function emptyProjection() {
   return {
@@ -88,13 +89,15 @@ const stageLabels: Record<Run['state'], string> = {
   completed: '已完成',
 };
 function updateOpportunity(view: Projection, run: Run, at: string) {
-  if (run.config.mode !== 'deep_dive') return;
+  if (!run.config.opportunity_id) return;
   const opportunity = mustGet(view.opportunities, run.config.opportunity_id);
   if (opportunity.latest_run_id === run.run_id) {
     opportunity.status =
       run.stages['launch-research'] === 'skipped' && run.surf_result?.coverage_met === false
         ? '证据不足'
-        : stageLabels[run.state];
+        : run.config.mode === 'discovery' && ['planned', 'surfing'].includes(run.state)
+          ? '发现中'
+          : stageLabels[run.state];
     opportunity.updated_at = at;
   }
 }
@@ -157,7 +160,7 @@ export function project(view: Projection, event: Envelope): Projection {
           : eventPayloads.RunCreated.parse(event.payload);
       if (item.run_id !== event.stream_id || view.runs.has(item.run_id))
         throw new Error('Invalid run identity');
-      if (item.config.mode === 'deep_dive') {
+      if (item.config.opportunity_id) {
         mustGet(view.opportunities, item.config.opportunity_id).latest_run_id = item.run_id;
         updateOpportunity(view, item, event.recorded_at);
       }

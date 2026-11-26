@@ -141,6 +141,7 @@ export class Scheduler {
   private readonly now: () => number;
   private timer?: ReturnType<typeof setTimeout>;
   private pumping = false;
+  private draining = false;
   private closed = false;
   constructor(
     private readonly writers: Readonly<Record<string, WorkspaceWriter>>,
@@ -195,6 +196,14 @@ export class Scheduler {
   }
   inspect(workspace: string, runId: string) {
     return structuredClone(mustGet(this.view(this.writer(workspace)).runs, runId));
+  }
+  activeAttempts(workspace: string) {
+    return [...this.view(this.writer(workspace)).attempts.values()]
+      .filter((attempt) => !attempt.end)
+      .map((attempt) => ({ ...attempt.binding }));
+  }
+  stopStartingAttempts() {
+    this.draining = true;
   }
   pause(workspace: string, runId: string) {
     const current = this.inspect(workspace, runId);
@@ -454,6 +463,7 @@ export class Scheduler {
     const schedule = (stage: WorkStage, worker: string, roundNumber: number) => {
       if (
         limited ||
+        this.draining ||
         occupied.length >= this.limit ||
         occupied.filter((attempt) => attempt.binding.run_id === run.run_id).length >=
           run.config.concurrency

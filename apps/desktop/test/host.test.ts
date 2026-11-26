@@ -1,0 +1,265 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+  readdirSync,
+  renameSync,
+} from 'node:fs';
+import { resolve, join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { defaultConfig, fixtureEvents } from '@radar/mock-api';
+import { WorkspaceWriter } from '@radar/core';
+import { capabilityGates } from '@radar/codex-backend';
+import { DesktopHost } from '../src/main/host.js';
+import { Capabilities, unchecked } from '../src/main/capabilities.js';
+
+let base: string,
+  path: string | null,
+  host: DesktopHost,
+  report = unchecked();
+const external = vi.fn(async () => {}),
+  log = vi.fn();
+const dialog = { kind: 'dialog' } as const;
+const config = {
+  ...defaultConfig(),
+  mode: 'discovery' as const,
+  topic: '合成主题',
+  concurrency: 12,
+  surfers: 5,
+};
+const start = vi.fn(),
+  cancel = vi.fn();
+function folder(name: string) {
+  const p = join(base, name);
+  mkdirSync(p, { recursive: true });
+  return p;
+}
+function make() {
+  return new DesktopHost({
+    data: join(base, 'data'),
+    excluded: ['tmp', 'repo', 'app'].map((n) => join(base, n)),
+    choose: async () => path,
+    external,
+    log,
+    capabilities: { cached: async () => ({ report, cmd: undefined }), check: async () => report },
+    launcher: () => ({
+      start,
+      requestCancel: cancel,
+      confirmedStopped: () => false,
+      forceStopTree: () => true,
+      updateCapability() {},
+      close() {},
+    }),
+  });
+}
+beforeEach(() => {
+  mkdirSync(resolve('workspace/tests'), { recursive: true });
+  base = mkdtempSync(resolve('workspace/tests/desktop-'));
+  report = unchecked();
+  path = folder('工作区');
+  host = make();
+  vi.clearAllMocks();
+});
+afterEach(async () => {
+  await host.close(0);
+  rmSync(base, { recursive: true, force: true, maxRetries: 3 });
+});
+
+it('rejects unsafe or nonempty directories, non-workspaces and cancelled dialogs', async () => {
+  await expect(host.openWorkspace(dialog)).rejects.toThrow('工作区清单');
+  writeFileSync(join(path!, 'occupied'), 'x');
+  await expect(host.createWorkspace()).rejects.toThrow('空目录');
+  for (const dir of ['tmp/sub', 'repo', 'app/sub']) {
+    path = folder(dir);
+    await expect(host.createWorkspace()).rejects.toThrow('临时目录');
+    expect(readdirSync(path)).toEqual([]);
+  }
+  path = null;
+  expect(await host.createWorkspace()).toBeNull();
+  expect(await host.openWorkspace(dialog)).toBeNull();
+  await expect(host.listOpportunities()).rejects.toThrow('尚未打开工作区');
+  await expect(host.openExternal('https://example.org')).rejects.toThrow('尚未打开工作区');
+});
+it('keeps ten most recent directories, restores, forgets and reopens a moved workspace with its identity', async () => {
+  const first = await host.createWorkspace();
+  for (let i = 0; i < 10; i++) {
+    path = folder('space-' + i);
+    await host.createWorkspace();
+  }
+  const recent = await host.listRecentWorkspaces();
+  expect(recent).toHaveLength(10);
+  expect(recent[0]?.name).toBe('space-9');
+  expect(recent).not.toContainEqual(first);
+  await host.openWorkspace({ kind: 'recent', workspace_id: recent[3]!.workspace_id });
+  expect((await host.listRecentWorkspaces()).map((i) => i.name)).toEqual([
+    recent[3]!.name,
+    ...recent.filter((_, i) => i !== 3).map((i) => i.name),
+  ]);
+  await host.close();
+  host = make();
+  await host.restore();
+  expect((await host.getWorkspace())?.name).toBe(recent[3]!.name);
+  await host.forgetRecentWorkspace(recent[3]!.workspace_id);
+  const moved = join(base, 'moved');
+  await host.close();
+  renameSync(join(base, recent[3]!.name), moved);
+  path = moved;
+  host = make();
+  expect((await host.openWorkspace(dialog))?.workspace_id).toBe(recent[3]!.workspace_id);
+  await host.close();
+  renameSync(moved, join(base, 'missing'));
+  host = make();
+  await host.restore();
+  expect(await host.getWorkspace()).toBeNull();
+});
+it('preserves a corrupt recent file and starts without a workspace', async () => {
+  folder('data');
+  const file = join(base, 'data/recent-workspaces.json');
+  writeFileSync(file, '[{"invalid":1}]');
+  host = make();
+  await host.restore();
+  expect(await host.listRecentWorkspaces()).toEqual([]);
+  expect(readFileSync(file + '.bak', 'utf8')).toBe('[{"invalid":1}]');
+});
+it('gates creation, links discovery, enforces global slots and isolates live subscriptions', async () => {
+  await host.createWorkspace();
+  await expect(host.createRun(config)).rejects.toThrow('完成检查');
+  expect(await host.listOpportunities()).toEqual([]);
+  expect(start).not.toHaveBeenCalled();
+  report.checks.forEach((c) => {
+    c.result = 'pass';
+  });
+  report.enabled = capabilityGates(report.checks);
+  const first = await host.createRun(config),
+    second = await host.createRun(config);
+  expect(start).toHaveBeenCalledTimes(3);
+  const [item] = await host.listOpportunities();
+  expect(item).toMatchObject({
+    title: config.topic,
+    status: '发现中',
+    latest_run_id: first.run_id,
+  });
+  expect((await host.getOpportunity(item!.opportunity_id))?.runs[0]?.run_id).toBe(first.run_id);
+  path = folder('next');
+  await expect(host.createWorkspace()).rejects.toThrow('请先取消运行');
+  const listener = vi.fn(),
+    off = host.subscribeRun(first.run_id, listener);
+  await host.cancelRun(second.run_id);
+  expect(listener).not.toHaveBeenCalled();
+  await host.cancelRun(first.run_id);
+  expect(listener.mock.calls.length).toBeGreaterThan(0);
+  expect(listener.mock.calls.every(([e]) => e.stream_id === first.run_id)).toBe(true);
+  off();
+  listener.mockClear();
+  await host.recordDecision({ opportunity_id: item!.opportunity_id, action: 'pause' });
+  expect(listener).not.toHaveBeenCalled();
+});
+it('validates pending redacted material, records decisions and only logs IDs and event types', async () => {
+  const writer = WorkspaceWriter.open(path!);
+  for (const e of fixtureEvents()) writer.append(e);
+  writer.close();
+  await host.openWorkspace(dialog);
+  const [task] = await host.listManualTasks();
+  const [item] = await host.listOpportunities();
+  const input = {
+    task_id: task!.task_id,
+    observed_at: new Date().toISOString(),
+    excerpt: '隐私测试文字',
+    redacted: true as const,
+    price_kind: 'unknown' as const,
+    screenshot: null,
+  };
+  await expect(host.submitMaterial({ ...input, redacted: false as true })).rejects.toThrow();
+  await expect(host.submitMaterial({ ...input, task_id: 'missing' })).rejects.toThrow();
+  await host.submitMaterial(input);
+  await expect(host.submitMaterial(input)).rejects.toThrow();
+  await host.recordDecision({
+    opportunity_id: item!.opportunity_id,
+    action: 'approve',
+    reason: input.excerpt,
+  });
+  expect(log.mock.calls.map(([name]) => name)).toEqual(['MaterialSubmitted', 'DecisionRecorded']);
+  expect(JSON.stringify(log.mock.calls)).not.toContain(input.excerpt);
+  expect(external).not.toHaveBeenCalled();
+  expect((await host.listManualTasks()).find((t) => t.task_id === task!.task_id)?.material).toEqual(
+    input,
+  );
+  await expect(host.openExternal('file:///private')).rejects.toThrow();
+  expect(external).not.toHaveBeenCalled();
+  await host.openExternal('https://example.org');
+  expect(external).toHaveBeenCalledTimes(1);
+});
+it('coalesces probes, removes scratch and binds cache reads to both CLI path and version', async () => {
+  let version = '1.0.0',
+    cliPath = 'synthetic';
+  let probedir = '';
+  const identity = async () => ({ version, cmd: { file: cliPath, path: cliPath, args: [] } });
+  const probe = vi.fn(async (dir: string) => {
+    probedir = dir;
+    expect(existsSync(dir)).toBe(true);
+    return { ...unchecked(version, cliPath), sandbox_backend: 'tested' };
+  });
+  const store = new Capabilities(base, identity, probe);
+  expect((await store.cached()).report.checks.every((c) => c.result === 'not_tested')).toBe(true);
+  expect(probe).not.toHaveBeenCalled();
+  const [a, b] = await Promise.all([store.check(), store.check()]);
+  expect(probe).toHaveBeenCalledTimes(1);
+  expect(a).toEqual(b);
+  expect(existsSync(probedir)).toBe(false);
+  expect((await store.cached()).report).toEqual(a);
+  version = '2.0.0';
+  expect((await store.cached()).report.enabled?.research).toBe(false);
+  cliPath = 'changed';
+  version = '1.0.0';
+  expect((await store.cached()).report.sandbox_backend).toBe('unknown');
+});
+
+it('drains running attempts on quit, waits for settlement and leaves queued work recoverable', async () => {
+  report.checks.forEach((c) => {
+    c.result = 'pass';
+  });
+  report.enabled = capabilityGates(report.checks);
+  const stopped = vi.fn();
+  host = new DesktopHost({
+    data: folder('data'),
+    excluded: [],
+    choose: async () => path,
+    external,
+    capabilities: { cached: async () => ({ report, cmd: undefined }), check: async () => report },
+    launcher: ({ settle }) => ({
+      start,
+      confirmedStopped: () => false,
+      forceStopTree: () => false,
+      requestCancel(binding) {
+        setTimeout(() => {
+          settle(binding.workspace_id, binding.attempt_id, 'interrupted');
+          stopped();
+        }, 10);
+      },
+      updateCapability() {},
+      close() {
+        expect(stopped).toHaveBeenCalledTimes(3);
+      },
+    }),
+  });
+  await host.createWorkspace();
+  const active = await host.createRun(config),
+    queued = await host.createRun(config);
+  await host.close(1000);
+  const reopened = WorkspaceWriter.open(path!);
+  try {
+    const events = reopened.readFrom(1);
+    expect(events.filter((e) => e.event_type === 'RunCancelled').map((e) => e.stream_id)).toEqual([
+      active.run_id,
+    ]);
+    expect(
+      events.filter((e) => e.event_type === 'AttemptStarted' && e.stream_id === queued.run_id),
+    ).toHaveLength(0);
+    expect(events.filter((e) => e.event_type === 'AttemptSettled')).toHaveLength(3);
+  } finally {
+    reopened.close();
+  }
+});

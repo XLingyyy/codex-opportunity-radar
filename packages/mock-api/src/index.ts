@@ -1,5 +1,7 @@
 import {
   newRun,
+  externalUrlSchema,
+  type WorkspaceInfo,
   decisionSchema,
   materialSchema,
   runConfigSchema,
@@ -7,7 +9,14 @@ import {
   type EventName,
   type RadarApi,
 } from '@radar/contracts';
-import { emptyProjection, mustGet, project } from '@radar/core/projection';
+import {
+  emptyProjection,
+  mustGet,
+  project,
+  opportunityDetail,
+  manualTasks,
+  discoveryOpportunity,
+} from '@radar/core/projection';
 import {
   capability,
   fixtureEvents,
@@ -19,9 +28,25 @@ export { defaultConfig, fixtureEvents, playbackRunId, workbenchRunId } from './f
 
 export function createMockApi(intervalMs = 1000): RadarApi {
   const events = fixtureEvents();
-  const view = events.reduce(project, emptyProjection());
+  let view = events.reduce(project, emptyProjection());
   const listeners = new Map<string, Set<(e: Envelope) => void>>();
   const getRun = (id: string) => mustGet(view.runs, id);
+  let current: WorkspaceInfo = {
+    workspace_id: 'synthetic',
+    name: '演示工作区',
+    display_path: '~/演示工作区',
+    last_opened_at: new Date().toISOString(),
+  };
+  let recent = [current];
+  const views = new Map([[current.workspace_id, view]]);
+  function select(item: WorkspaceInfo) {
+    stop();
+    listeners.clear();
+    current = { ...item, last_opened_at: new Date().toISOString() };
+    view = views.get(item.workspace_id)!;
+    recent = [current, ...recent.filter((x) => x.workspace_id !== item.workspace_id)].slice(0, 10);
+    return { ...current };
+  }
   let seq = events.length;
   let step = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -84,16 +109,43 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     }
   }
   return {
+    async getWorkspace() {
+      return { ...current };
+    },
+    async listRecentWorkspaces() {
+      return structuredClone(recent);
+    },
+    async openWorkspace(input) {
+      const item =
+        input.kind === 'dialog'
+          ? current
+          : recent.find((x) => x.workspace_id === input.workspace_id);
+      return item ? select(item) : null;
+    },
+    async createWorkspace() {
+      const item = {
+        ...current,
+        workspace_id: crypto.randomUUID(),
+        name: '新工作区',
+        display_path: '~/新工作区',
+      };
+      views.set(item.workspace_id, emptyProjection());
+      return select(item);
+    },
+    async forgetRecentWorkspace(id) {
+      recent = recent.filter((x) => x.workspace_id !== id);
+    },
+    async runCapabilityCheck() {
+      return { ...capability(), checked_at: new Date().toISOString() };
+    },
+    async openExternal(url) {
+      externalUrlSchema.parse(url);
+    },
     async listOpportunities() {
       return structuredClone([...view.opportunities.values()]);
     },
     async getOpportunity(id) {
-      const opportunity = view.opportunities.get(id);
-      if (!opportunity) return null;
-      const runs = [...view.runs.values()]
-        .filter((run) => run.config.mode === 'deep_dive' && run.config.opportunity_id === id)
-        .reverse();
-      return structuredClone({ opportunity, runs, decisions: view.decisions.get(id) ?? [] });
+      return structuredClone(opportunityDetail(view, id));
     },
     async getRun(id) {
       return structuredClone(view.runs.get(id) ?? null);
@@ -101,6 +153,11 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     async createRun(input) {
       const config = runConfigSchema.parse(input);
       if (config.mode === 'deep_dive') mustGet(view.opportunities, config.opportunity_id);
+      if (config.mode === 'discovery') {
+        const item = discoveryOpportunity(view, config.topic);
+        emit(item.opportunity_id, 'OpportunityRegistered', item);
+        config.opportunity_id = item.opportunity_id;
+      }
       const run = newRun(crypto.randomUUID(), config, new Date().toISOString());
       emit(run.run_id, 'RunCreated', run);
       return structuredClone(getRun(run.run_id));
@@ -129,17 +186,7 @@ export function createMockApi(intervalMs = 1000): RadarApi {
       };
     },
     async listManualTasks(id) {
-      const byTask = new Map(
-        [...view.materials.values()].map((material) => [material.task_id, material]),
-      );
-      const tasks = [...view.tasks.values()].filter((task) => !id || task.run_id === id);
-      return structuredClone(
-        tasks.map((task) => ({
-          ...task,
-          material: byTask.get(task.task_id) ?? null,
-          confirmation: byTask.has(task.task_id) ? ('human_confirmed' as const) : null,
-        })),
-      );
+      return structuredClone(manualTasks(view, id));
     },
     async submitMaterial(input) {
       const material = materialSchema.parse(input);

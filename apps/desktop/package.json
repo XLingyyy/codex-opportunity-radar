@@ -7,7 +7,9 @@
     "dev:renderer": "vite --config vite.renderer.config.ts",
     "build:renderer": "vite build --config vite.renderer.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.renderer.json",
-    "test": "vitest run --config vite.renderer.config.ts"
+    "test": "vitest run --config vite.renderer.config.ts",
+    "prestart": "npm run build --prefix ../.. && npm run build:renderer",
+    "start": "node scripts/start.mjs"
   },
   "dependencies": {
     "@radar/contracts": "0.1.0",
@@ -21,7 +23,9 @@
     "@types/react": "19.1.8",
     "@types/react-dom": "19.1.6",
     "@vitejs/plugin-react": "4.6.0",
+    "electron": "45.3.0",
     "jsdom": "26.1.0",
     "vitest": "^3.2.7"
-  }
+  },
+  "main": "dist/main/index.js"
 }

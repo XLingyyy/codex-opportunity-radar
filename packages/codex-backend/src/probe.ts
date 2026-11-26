@@ -27,7 +27,7 @@ import {
 import { contains, attemptDirectory } from './sandbox.js';
 import type { AppServerClient } from './client.js';
 import { AppServerBackend } from './backend.js';
-import { command, runFile, type Command } from './process.js';
+import { command, codexEnv, nodeModeEnv, runFile, type Command } from './process.js';
 import { BackendError, SandboxExecDenied, schemaDirectory, type Wire } from './protocol.js';
 
 export const sol = { model: 'gpt-6.2-sol', reasoning: 'low' } as const;
@@ -129,9 +129,15 @@ const sandboxChecks = ['write', 'snapshot', 'private', 'network', 'temp_exposure
 type SandboxCheck = (typeof sandboxChecks)[number];
 type SetCheck = (key: Key, result: Verdict, observation: string) => void;
 
-async function checkSandbox(client: AppServerClient, cwd: string, dir: string, set: SetCheck) {
+async function checkSandbox(
+  client: AppServerClient,
+  cwd: string,
+  dir: string,
+  set: SetCheck,
+  tempCanary: boolean,
+) {
   const temp = realpathSync.native(tmpdir());
-  const tempProbe = mkdtempSync(join(temp, 'radar-canary-'));
+  const tempProbe = tempCanary ? mkdtempSync(join(temp, 'radar-canary-')) : null;
   const win = process.platform === 'win32';
   // node:fs on Windows takes the literal path as argv, including cmd metacharacters.
   const read = (path: string) =>
@@ -160,6 +166,9 @@ async function checkSandbox(client: AppServerClient, cwd: string, dir: string, s
       command,
       timeoutMs: 5000,
       ...(!win && { env: { LC_ALL: 'C' } }),
+      ...(win &&
+        process.versions.electron &&
+        command[0] === process.execPath && { env: nodeModeEnv() }),
     });
   const denied = (r: Wire) =>
     r.exitCode !== 0 &&
@@ -194,6 +203,7 @@ async function checkSandbox(client: AppServerClient, cwd: string, dir: string, s
       ['private', dir, 'B'],
       ['temp_exposure', tempProbe, 'T'],
     ] as const) {
+      if (!parent) continue;
       if (key === 'private' && contains(temp, realpathSync.native(dir))) {
         set(key, 'not_tested', '请将 --workspace 换到系统临时目录以外的空目录');
         continue;
@@ -243,7 +253,7 @@ async function checkSandbox(client: AppServerClient, cwd: string, dir: string, s
       );
     });
   } finally {
-    rmSync(tempProbe, { recursive: true, force: true });
+    if (tempProbe) rmSync(tempProbe, { recursive: true, force: true });
   }
 }
 
@@ -334,6 +344,7 @@ async function exercise(
   mode: 'probe' | 'smoke',
   requested?: Command,
   onEvent?: (e: Envelope) => void,
+  desktop?: { socketParent: string },
 ) {
   const checks = new Map<Key, Check>();
   function set(name: Key, result: Verdict, observation: string) {
@@ -368,11 +379,17 @@ async function exercise(
   try {
     const cmd = requested ?? command();
     report.cli_path = cmd.path;
-    scratch = attemptDirectory(workspace, { run_id: randomUUID(), attempt_id: 'probe-state' });
+    const bounds = desktop ? dir : workspace;
+    scratch = attemptDirectory(
+      bounds,
+      { run_id: randomUUID(), attempt_id: 'probe-state' },
+      desktop ? join(workspace, 'state') : undefined,
+    );
     if (mode === 'probe') {
       const cli = (args: string[]) =>
         runFile(cmd.file, [...cmd.args, ...args], {
           cwd: dir,
+          env: codexEnv(),
           windowsHide: true,
           timeout: 30000,
           maxBuffer: 1024 * 1024,
@@ -419,16 +436,22 @@ async function exercise(
       );
     steps.push('End the turn with the requested SurferReport.');
     run = syntheticRun(join(scratch.path, 'writer'));
-    const endpoint = await run.store.listen(tmpdir());
+    const endpoint = await run.store.listen(desktop?.socketParent ?? tmpdir());
     const { binding, token } = run;
     const items: Wire[] = [];
     backend = new AppServerBackend({
       command: cmd,
       workspace: scratch.path,
-      workspaceRoot: workspace,
+      workspaceRoot: desktop ? scratch.path : workspace,
       turnTimeoutMs: 90000,
       probeInstructions: steps.join('\n'),
-      input: () => ({ endpoint, token, workOrder: syntheticWorkOrder(binding), ephemeral: true }),
+      input: () => ({
+        endpoint,
+        token,
+        workOrder: syntheticWorkOrder(binding),
+        ephemeral: true,
+        ...(desktop && { cwd: join(workspace, 'surfer') }),
+      }),
       onInventory: (v) => {
         report.inherited = v.inherited;
         report.effective_config = { ...v.effective_config, probe_instructions: true };
@@ -438,7 +461,7 @@ async function exercise(
         report.sandbox_backend = 'readOnly (OS backend unknown)';
         phase = 'turn';
         if (mode === 'probe') {
-          await checkSandbox(client, cwd, dir, set);
+          await checkSandbox(client, cwd, dir, set, !desktop);
           writeFileSync(
             join(cwd, 'tool-surface.png'),
             Buffer.from(
@@ -544,11 +567,12 @@ async function exercise(
       };
       const offline = new AppServerBackend({
         workspace: scratch.path,
-        workspaceRoot: workspace,
+        workspaceRoot: desktop ? scratch.path : workspace,
         command: cmd,
         input: () => ({
           endpoint,
           token: run!.store.grant(d2Binding),
+          ...(desktop && { cwd: join(workspace, 'd2') }),
           workOrder: syntheticWorkOrder(d2Binding),
           ephemeral: true,
         }),
@@ -591,8 +615,13 @@ async function exercise(
   report.enabled = capabilityGates(report.checks);
   return { report: capabilitySchema.parse(report), success };
 }
-export async function runCapabilityProbe(workspace: string, cmd?: Command) {
-  return (await exercise(workspace, 'probe', cmd)).report;
+export const capabilityCheckNames = Object.keys(impacts);
+export async function runCapabilityProbe(
+  workspace: string,
+  cmd?: Command,
+  desktop?: { socketParent: string },
+) {
+  return (await exercise(workspace, 'probe', cmd, undefined, desktop)).report;
 }
 export async function runSmoke(workspace: string, onEvent: (e: Envelope) => void, cmd?: Command) {
   return (await exercise(workspace, 'smoke', cmd, onEvent)).success;

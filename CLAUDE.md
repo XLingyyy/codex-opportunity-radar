@@ -38,7 +38,8 @@ $prompt | codex exec -C E:\codex-opportunity-radar -m gpt-6.2-astra -c 'model_re
    $s = 'E:\radar-checks\smoke-' + [guid]::NewGuid(); npm run smoke:codex -- --workspace "$s"
    ```
    Expected result: `research`, `analysis` and `independent_review` are all `true`, and the smoke test ends with `One synthetic submission verified`.
-4. Commit with the attribution trailer, then push.
+4. If anything under `apps/desktop` (main, preload or renderer) changed, run the window self-test: `npm run start -w @radar/desktop -- --test-smoke` must print `RADAR_RENDERER_READY` and exit 0.
+5. Commit with the attribution trailer, then push.
 
 ## Git and environment
 

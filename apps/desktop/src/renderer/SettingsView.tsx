@@ -119,6 +119,8 @@ function Capabilities({ api }: { api: RadarApi }) {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(true);
 
+  const [checking, setChecking] = useState(false);
+
   const load = useCallback(async () => {
     setBusy(true);
     setError(null);
@@ -134,6 +136,19 @@ function Capabilities({ api }: { api: RadarApi }) {
     load();
   }, [load]);
 
+  // Only an explicit click runs the probe: it spends one real Codex turn.
+  const recheck = useCallback(async () => {
+    setChecking(true);
+    setError(null);
+    try {
+      setReport(await api.runCapabilityCheck());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setChecking(false);
+    }
+  }, [api]);
+
   return (
     <div className="stack">
       <div className="page-head">
@@ -141,6 +156,9 @@ function Capabilities({ api }: { api: RadarApi }) {
         <p>检查运行环境、工具权限与安全边界，确保各阶段按预期工作。</p>
       </div>
       {error && <Notice tone="red">{error}</Notice>}
+      {checking && (
+        <Notice tone="gray">正在检查。这会调用一次真实的 Codex，通常需要一到两分钟。</Notice>
+      )}
       {!report ? (
         <Empty>{busy ? '正在检查…' : '还没有检查结果'}</Empty>
       ) : (
@@ -160,8 +178,8 @@ function Capabilities({ api }: { api: RadarApi }) {
               </Chip>
             )}
             <span className="spacer" />
-            <button className="btn btn-primary" onClick={load} disabled={busy}>
-              重新检查
+            <button className="btn btn-primary" onClick={recheck} disabled={busy || checking}>
+              {checking ? '检查中…' : '重新检查'}
             </button>
           </div>
 

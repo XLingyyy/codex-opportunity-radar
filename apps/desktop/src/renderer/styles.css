@@ -1303,3 +1303,75 @@ textarea.input {
   height: 44px;
   font-size: 16px;
 }
+
+/* Workspace gate: shown until a workspace is open. */
+.gate {
+  min-height: 100vh;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  background: var(--bg);
+  padding: 12vh 16px 32px;
+}
+.gate-panel {
+  width: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.gate-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.gate-recent ul {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+}
+.gate-recent li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 0 0;
+}
+.gate-item {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 10px 16px;
+  border-radius: var(--radius);
+  color: var(--text);
+  cursor: pointer;
+}
+.gate-item:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+.gate-name {
+  font-weight: 600;
+}
+.gate-path {
+  grid-column: 1;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gate-time {
+  grid-column: 2;
+  grid-row: 1;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.side-error {
+  color: var(--red);
+  font-size: 12px;
+  line-height: 1.5;
+}

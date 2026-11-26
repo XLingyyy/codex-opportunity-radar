@@ -291,7 +291,12 @@ const options = {
 };
 export const runConfigSchema = z.discriminatedUnion('mode', [
   z.strictObject({ mode: z.literal('deep_dive'), opportunity_id: uuid, ...options }),
-  z.strictObject({ mode: z.literal('discovery'), topic: label, ...options }),
+  z.strictObject({
+    mode: z.literal('discovery'),
+    topic: label,
+    opportunity_id: uuid.optional(),
+    ...options,
+  }),
 ]);
 export type RunConfigInput = z.input<typeof runConfigSchema>;
 export type RunConfig = z.infer<typeof runConfigSchema>;

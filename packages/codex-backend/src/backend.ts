@@ -17,7 +17,7 @@ import {
   type StageState,
 } from '@radar/contracts';
 import { AppServerClient, type Audit } from './client.js';
-import { command, stdioOptions, type Command } from './process.js';
+import { command, nodeModeEnv, stdioOptions, type Command } from './process.js';
 import { BackendError, classify, type Wire } from './protocol.js';
 import {
   enforce,
@@ -281,7 +281,11 @@ export class AppServerBackend implements CodexBackend {
           'mcp_servers.radar': {
             command: process.execPath,
             args: [gatewayPath],
-            env: { RADAR_WRITER_ENDPOINT: input.endpoint, RADAR_ATTEMPT_TOKEN: input.token },
+            env: {
+              ...nodeModeEnv(),
+              RADAR_WRITER_ENDPOINT: input.endpoint,
+              RADAR_ATTEMPT_TOKEN: input.token,
+            },
             required: true,
           },
         },

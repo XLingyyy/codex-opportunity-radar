@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { ManualTaskView, Opportunity, RadarApi } from '@radar/contracts';
+import type { ManualTaskView, Opportunity, RadarApi, WorkspaceInfo } from '@radar/contracts';
 import { loadApi } from './api';
 import { Sidebar } from './Sidebar';
 import { OpportunityView } from './OpportunityView';
 import { NewRunDialog, type NewRunPreset } from './NewRunDialog';
 import { SettingsNav, SettingsView, type SettingsSection } from './SettingsView';
 import { ManualView } from './ManualView';
+import { WorkspaceGate } from './WorkspaceGate';
 import { Empty } from './ui';
 import type { TabId } from './OpportunityView';
 
@@ -15,13 +16,14 @@ export type View =
   | { kind: 'settings'; section: SettingsSection };
 
 /** Deep links: #manual, #settings/capabilities, #op/<id>/<tab>/<runId> (id may be the short code). */
-function viewFromHash(): {
+type Initial = {
   view: View;
   tab?: TabId;
   runId?: string;
   opRef?: string;
   openNew?: boolean;
-} {
+};
+function viewFromHash(): Initial {
   const [kind, a, b, c] = decodeURIComponent(window.location.hash.replace(/^#\/?/, '')).split('/');
   if (kind === 'new') return { view: { kind: 'opportunity', id: null }, openNew: true };
   if (kind === 'manual') return { view: { kind: 'manual', taskId: a } };
@@ -32,10 +34,96 @@ function viewFromHash(): {
   return { view: { kind: 'opportunity', id: null } };
 }
 
+export type WorkspaceAction =
+  { kind: 'recent'; workspace_id: string } | { kind: 'dialog' } | { kind: 'create' };
+
 export function App() {
-  const [initial] = useState(viewFromHash);
   const [api, setApi] = useState<RadarApi | null>(null);
   const [mock, setMock] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // undefined while loading; null when no workspace is open.
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null | undefined>(undefined);
+  const [recent, setRecent] = useState<WorkspaceInfo[]>([]);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  // Deep links apply to the first workspace shown only.
+  const [initial, setInitial] = useState<Initial>(viewFromHash);
+
+  useEffect(() => {
+    loadApi()
+      .then(async (h) => {
+        setMock(h.mock);
+        setWorkspace(await h.api.getWorkspace());
+        setApi(h.api);
+      })
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  }, []);
+
+  useEffect(() => {
+    if (!api || !workspace) return;
+    api.listRecentWorkspaces().then(setRecent, () => setRecent([]));
+  }, [api, workspace]);
+
+  const opened = useCallback(
+    (next: WorkspaceInfo) => {
+      setSwitchError(null);
+      if (workspace && workspace.workspace_id !== next.workspace_id) {
+        window.location.hash = '';
+        setInitial({ view: { kind: 'opportunity', id: null } });
+      }
+      setWorkspace(next);
+    },
+    [workspace],
+  );
+
+  const switchWorkspace = useCallback(
+    async (action: WorkspaceAction) => {
+      if (!api) return;
+      setSwitchError(null);
+      try {
+        const next =
+          action.kind === 'create' ? await api.createWorkspace() : await api.openWorkspace(action);
+        if (next) opened(next);
+      } catch (e) {
+        setSwitchError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [api, opened],
+  );
+
+  if (error) return <Empty>{error}</Empty>;
+  if (!api || workspace === undefined) return <Empty>正在连接工作区…</Empty>;
+  if (!workspace) return <WorkspaceGate api={api} onOpened={opened} />;
+  return (
+    <Workbench
+      key={workspace.workspace_id}
+      api={api}
+      mock={mock}
+      initial={initial}
+      workspace={workspace}
+      recent={recent}
+      switchError={switchError}
+      onSwitch={switchWorkspace}
+    />
+  );
+}
+
+function Workbench({
+  api,
+  mock,
+  initial,
+  workspace,
+  recent,
+  switchError,
+  onSwitch,
+}: {
+  api: RadarApi;
+  mock: boolean;
+  initial: Initial;
+  workspace: WorkspaceInfo;
+  recent: WorkspaceInfo[];
+  switchError: string | null;
+  onSwitch: (action: WorkspaceAction) => void;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [tasks, setTasks] = useState<ManualTaskView[]>([]);
@@ -44,17 +132,7 @@ export function App() {
     initial.openNew ? { mode: 'deep_dive', opportunityId: null } : null,
   );
 
-  useEffect(() => {
-    loadApi()
-      .then((h) => {
-        setApi(h.api);
-        setMock(h.mock);
-      })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
-  }, []);
-
   const refresh = useCallback(async () => {
-    if (!api) return;
     const [ops, ts] = await Promise.all([api.listOpportunities(), api.listManualTasks()]);
     setOpportunities(ops);
     setTasks(ts);
@@ -72,7 +150,6 @@ export function App() {
   }, [refresh]);
 
   if (error) return <Empty>{error}</Empty>;
-  if (!api) return <Empty>正在连接工作区…</Empty>;
 
   const pendingTasks = tasks.filter((t) => t.status === 'pending').length;
 
@@ -92,6 +169,10 @@ export function App() {
           selectedId={view.kind === 'opportunity' ? view.id : null}
           pendingTasks={pendingTasks}
           mock={mock}
+          workspace={workspace}
+          recent={recent}
+          switchError={switchError}
+          onSwitch={onSwitch}
           onSelect={(id) => setView({ kind: 'opportunity', id })}
           onManual={() => setView({ kind: 'manual' })}
           onSettings={() => setView({ kind: 'settings', section: 'capabilities' })}

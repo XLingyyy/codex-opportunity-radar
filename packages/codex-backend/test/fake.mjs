@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { roleFixture, injection } from '../../core/test/role-fixtures.mjs';
+// A Node-mode helper may receive the Electron flag, the CLI peer never may.
+if (process.env.ELECTRON_RUN_AS_NODE !== undefined) process.exit(23);
 const [scenario, ...args] = process.argv.slice(2);
 const pipeline = ['stage', 'deep-stage', 'empty-stage'].includes(scenario);
 if (args.includes('--version')) {

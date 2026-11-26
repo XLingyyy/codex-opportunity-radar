@@ -1,0 +1,140 @@
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { expect, it, vi } from 'vitest';
+import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import { createMockApi } from '@radar/mock-api';
+import type { RadarApi } from '@radar/contracts';
+import { registerIpc } from '../src/main/ipc.js';
+
+const page = 'http://localhost:5199/';
+function setup() {
+  const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>();
+  const api = createMockApi();
+  const pageFrame = { url: page };
+  const sender = {
+    mainFrame: pageFrame,
+    isDestroyed: () => false,
+    getURL: () => page,
+    send: vi.fn(),
+  };
+  const event = { sender, senderFrame: pageFrame } as unknown as IpcMainInvokeEvent;
+  const cleanup = registerIpc(
+    {
+      handle: (name, handler) => {
+        handlers.set(name, handler);
+      },
+    },
+    api,
+    page,
+    (w) => w === event.sender,
+  );
+  return {
+    handlers,
+    api,
+    sender,
+    event,
+    cleanup,
+    invoke: (name: string, ...args: unknown[]) => handlers.get('radar:' + name)!(event, ...args),
+  };
+}
+it('rejects untrusted frames and strips paths, stacks, unexpected results and invalid arguments', async () => {
+  const { invoke, event, handlers, api } = setup();
+  for (const url of [
+    'http://localhost:5199.evil/',
+    'http://localhost:5199/other',
+    'file:///private',
+    'http://localhost:5199/?redirect=1',
+  ]) {
+    const other = { ...event, senderFrame: { url } };
+    await expect(handlers.get('radar:getWorkspace')!(other as IpcMainInvokeEvent)).resolves.toEqual(
+      { ok: false, error: '页面无权访问' },
+    );
+    // Also exercise a main frame on an untrusted URL.
+    Object.assign(event.sender.mainFrame!, { url });
+    expect(await invoke('getWorkspace')).toEqual({ ok: false, error: '页面无权访问' });
+    Object.assign(event.sender.mainFrame!, { url: page });
+  }
+  for (const [name, args] of [
+    ['openWorkspace', [{ kind: 'recent', workspace_id: 'id', path: 'C:/private' }]],
+    ['openExternal', ['file:///private']],
+    ['createRun', [{}]],
+    ['getWorkspace', ['C:/secret']],
+  ] as const) {
+    expect(await invoke(name, ...args)).toEqual({ ok: false, error: '参数无效' });
+  }
+  vi.spyOn(api, 'getRun').mockRejectedValueOnce(new Error('C:/private/secret'));
+  expect(await invoke('getRun', 'valid')).toEqual({ ok: false, error: '操作失败，请检查后重试' });
+  vi.spyOn(api, 'getRun').mockResolvedValueOnce({ path: 'C:/secret' } as never);
+  expect(await invoke('getRun', 'valid')).toEqual({ ok: false, error: '操作失败，请检查后重试' });
+});
+it('exposes only API methods, calls fixed registered channels and handles early subscription cancellation', async () => {
+  const { api, handlers, event, cleanup, sender } = setup();
+  let exposed!: RadarApi;
+  const source = readFileSync('apps/desktop/dist/preload/index.cjs', 'utf8');
+  expect([...source.matchAll(/require\(["']([^"']+)["']\)/g)].map((m) => m[1])).toEqual([
+    'electron',
+  ]);
+  const ipc = Object.assign(new EventEmitter(), {
+    invoke: vi.fn(async (channel: string, ...args: unknown[]) =>
+      handlers.get(channel)!(event, ...args),
+    ),
+  });
+  const expose = vi.fn((key: string, value: RadarApi) => {
+    expect(key).toBe('radar');
+    exposed = value;
+  });
+  runInNewContext(source, {
+    crypto,
+    exports: {},
+    require: (name: string) => {
+      expect(name).toBe('electron');
+      return { contextBridge: { exposeInMainWorld: expose }, ipcRenderer: ipc };
+    },
+  });
+  expect(Object.keys(exposed).sort()).toEqual(Object.keys(api).sort());
+  expect(expose).toHaveBeenCalledTimes(1);
+  expect([...handlers.keys()].sort()).toEqual(
+    [...Object.keys(api).map((k) => 'radar:' + k), 'radar:unsubscribeRun'].sort(),
+  );
+  for (const [name, method] of Object.entries(exposed)) {
+    if (name === 'subscribeRun') continue;
+    await method().catch(() => {});
+    expect(ipc.invoke.mock.lastCall?.[0]).toBe('radar:' + name);
+  }
+  const off = vi.fn();
+  let deliver: Parameters<RadarApi['subscribeRun']>[1];
+  vi.spyOn(api, 'subscribeRun').mockImplementation((_run, listener) => {
+    deliver = listener;
+    return off;
+  });
+  sender.send.mockImplementation((...args: unknown[]) =>
+    ipc.emit(String(args[0]), {}, ...args.slice(1)),
+  );
+  const cb = vi.fn(),
+    leave = exposed.subscribeRun('run1', cb);
+  const envelope = {
+    stream_id: 'run1',
+    event_type: 'Sample',
+    event_version: 1,
+    event_id: randomUUID(),
+    seq: 1,
+    recorded_at: new Date().toISOString(),
+    causation_id: null,
+    idempotency_key: 'key',
+    payload: null,
+  };
+  deliver!({ ...envelope, stream_id: 'run2' });
+  deliver!(envelope);
+  expect(cb).toHaveBeenCalledTimes(1);
+  leave();
+  leave();
+  await vi.waitFor(() => expect(off).toHaveBeenCalledTimes(1));
+  deliver!(envelope);
+  expect(cb).toHaveBeenCalledTimes(1);
+  exposed.subscribeRun('run1', cb);
+  exposed.subscribeRun('run2', cb);
+  cleanup(event.sender);
+  expect(off).toHaveBeenCalledTimes(3);
+});

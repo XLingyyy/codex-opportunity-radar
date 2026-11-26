@@ -1,14 +1,27 @@
 /// <reference types="vitest/config" />
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('./src/renderer', import.meta.url));
 
-export default defineConfig({
+// The dev server needs its HMR websocket; a built renderer connects to nothing.
+const productionCsp: Plugin = {
+  name: 'radar-production-csp',
+  apply: 'build',
+  transformIndexHtml(html) {
+    const strict = html.replace(" connect-src 'self' ws://localhost:5199;", " connect-src 'self';");
+    if (strict === html) throw new Error('index.html CSP no longer matches the expected policy');
+    return strict;
+  },
+};
+
+export default defineConfig(({ command, mode }) => ({
   root,
   base: './',
-  plugins: [react()],
+  // React Refresh injects an inline preamble. Serve external ESM with Vite HMR under desktop CSP.
+  plugins: [...(command === 'serve' && mode === 'desktop' ? [] : [react()]), productionCsp],
+  esbuild: { jsx: 'automatic' },
   build: {
     outDir: fileURLToPath(new URL('./dist/renderer', import.meta.url)),
     emptyOutDir: true,
@@ -19,4 +32,4 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['**/*.test.tsx'],
   },
-});
+}));

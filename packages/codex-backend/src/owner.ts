@@ -1,10 +1,12 @@
 // A Windows job contains this owner before the controller sends the launch message.
+import { codexEnv } from './process.js';
 import { spawn } from 'node:child_process';
 process.once('disconnect', () => {
   if (process.platform !== 'win32') process.kill(-process.pid, 'SIGKILL');
 });
 process.once('message', (message: { file: string; args: string[] }) => {
   const child = spawn(message.file, message.args, {
+    env: codexEnv(),
     shell: false,
     windowsHide: true,
     stdio: 'inherit',

@@ -1,0 +1,21 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src/main",
+    "outDir": "dist/main",
+    "tsBuildInfoFile": "dist/main/build.tsbuildinfo"
+  },
+  "include": ["src/main/**/*"],
+  "references": [
+    {
+      "path": "../../packages/contracts"
+    },
+    {
+      "path": "../../packages/core"
+    },
+    {
+      "path": "../../packages/codex-backend"
+    }
+  ]
+}

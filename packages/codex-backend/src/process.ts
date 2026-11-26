@@ -41,7 +41,18 @@ export function command(
       join(dir, '../@openai/codex/bin/codex.js'),
     ].find(existsSync);
     if (!bin) throw new Error('Unsupported npm Codex shim layout');
-    return { path, file: process.execPath, args: [bin, ...prefix] };
+    // The npm shim needs a real Node interpreter. Keep Electron's Node-mode flag out of Codex.
+    const node = process.versions.electron
+      ? [
+          join(dir, 'node.exe'),
+          ...(process.env.PATH ?? '')
+            .split(delimiter)
+            .filter(Boolean)
+            .map((p) => join(p, 'node.exe')),
+        ].find(existsSync)
+      : process.execPath;
+    if (!node) throw new Error('Node executable unavailable');
+    return { path, file: node, args: [bin, ...prefix] };
   }
   return { path, file: path, args: prefix };
 }
@@ -53,10 +64,19 @@ export function alive(pid: number) {
     return (e as NodeJS.ErrnoException).code !== 'ESRCH';
   }
 }
+export function codexEnv() {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+export function nodeModeEnv(): Record<string, string> {
+  return process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {};
+}
 export const runFile = promisify(execFile);
 export async function stdioOptions(cmd: Command, cwd: string, signal: AbortSignal) {
   const { stdout } = await runFile(cmd.file, [...cmd.args, 'app-server', '--help'], {
     cwd,
+    env: codexEnv(),
     signal,
     windowsHide: true,
     timeout: 10000,
@@ -111,6 +131,7 @@ export function launch(cmd: Command, cwd: string, args: string[], receipt?: stri
     cwd,
     shell: false,
     windowsHide: true,
+    env: { ...process.env, ...nodeModeEnv() },
     detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
   });
