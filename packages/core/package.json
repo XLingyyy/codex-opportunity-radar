@@ -14,6 +14,7 @@
     }
   },
   "dependencies": {
-    "@radar/contracts": "0.1.0"
+    "@radar/contracts": "0.1.0",
+    "zod": "^4.1.0"
   }
 }

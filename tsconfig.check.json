@@ -2,29 +2,14 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "paths": {
-      "@radar/contracts": [
-        "./packages/contracts/src/index.ts"
-      ],
-      "@radar/core": [
-        "./packages/core/src/index.ts"
-      ],
-      "@radar/gateway": [
-        "./packages/gateway/src/index.ts"
-      ],
-      "@radar/mock-api": [
-        "./packages/mock-api/src/index.ts"
-      ],
-      "@radar/core/projection": [
-        "./packages/core/src/projection.ts"
-      ]
+      "@radar/contracts": ["./packages/contracts/src/index.ts"],
+      "@radar/core": ["./packages/core/src/index.ts"],
+      "@radar/gateway": ["./packages/gateway/src/index.ts"],
+      "@radar/mock-api": ["./packages/mock-api/src/index.ts"],
+      "@radar/core/projection": ["./packages/core/src/projection.ts"],
+      "@radar/contracts/ipc": ["./packages/contracts/src/ipc.ts"]
     }
   },
-  "include": [
-    "packages/**/*.ts",
-    "vitest.config.ts"
-  ],
-  "exclude": [
-    "**/dist",
-    "**/node_modules"
-  ]
+  "include": ["packages/**/*.ts", "vitest.config.ts"],
+  "exclude": ["**/dist", "**/node_modules"]
 }

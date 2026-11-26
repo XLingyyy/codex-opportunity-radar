@@ -13,10 +13,16 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
     "build": "tsc -b",
-    "pretest": "npm run build"
+    "pretest": "npm run build",
+    "lint": "eslint .",
+    "format:check": "prettier --check .",
+    "format": "prettier --write ."
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@typescript-eslint/parser": "^8.74.0",
+    "eslint": "^9.39.5",
+    "prettier": "^3.10.1",
     "typescript": "~5.9.3",
     "vitest": "~3.2.6"
   },

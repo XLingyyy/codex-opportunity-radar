@@ -1,47 +1,150 @@
 import { z } from 'zod';
-import { assessmentSchema, claimSchema, count, coverage, id, label, note, numberRecordSchema,
-  opportunityIdentity, role, runConfigSchema, runState, stage, stageState, surfResult, timestamp, uuid } from './domain.js';
+import {
+  assessmentSchema,
+  claimSchema,
+  count,
+  coverage,
+  id,
+  label,
+  note,
+  numberRecordSchema,
+  opportunityIdentity,
+  role,
+  runConfigSchema,
+  runState,
+  stage,
+  stageState,
+  surfResult,
+  timestamp,
+  uuid,
+} from './domain.js';
 import type { Binding, Envelope, RunConfig, StageState } from './domain.js';
 
-export const opportunitySchema = opportunityIdentity.extend({title: label, status: label, latest_run_id: id.nullable(), updated_at: timestamp});
-export const workerSchema = z.strictObject({worker_id: id, model: label, assignment: label, status: stageState,
-  round: count, coverage, new_qualified: count, evidence_ids: z.array(id), message: note.nullable()});
-export const evidenceRow = z.strictObject({evidence_id: id, title: label, domain: label, assessment: assessmentSchema});
-export const gapSchema = z.strictObject({description: note, worker_id: id, next_action: note});
+export const opportunitySchema = opportunityIdentity.extend({
+  title: label,
+  status: label,
+  latest_run_id: id.nullable(),
+  updated_at: timestamp,
+});
+export const workerSchema = z.strictObject({
+  worker_id: id,
+  model: label,
+  assignment: label,
+  status: stageState,
+  round: count,
+  coverage,
+  new_qualified: count,
+  evidence_ids: z.array(id),
+  message: note.nullable(),
+});
+export const evidenceRow = z.strictObject({
+  evidence_id: id,
+  title: label,
+  domain: label,
+  assessment: assessmentSchema,
+});
+export const gapSchema = z.strictObject({ description: note, worker_id: id, next_action: note });
 export const researchSchema = z.strictObject({
-  snapshot_id: id, frozen_at: timestamp, host_model: label, claims: z.array(claimSchema),
-  claim_totals: z.strictObject({corroborated: count, inferred: count, disputed: count}),
-  conflicts: z.array(z.strictObject({claim_id: id, other_id: id, relation: label, resolution: note})),
-  review: z.strictObject({mode: z.enum(['independent','ordinary']), submitted_at: timestamp, revealed: z.boolean(),
-    comparison: z.array(z.strictObject({host: note, reviewer: note, differs: z.boolean()}))}),
-  card: z.strictObject({summary: note, grade: label, score: count, score_band: label, recommendation_threshold: count,
-    numbers: z.array(numberRecordSchema), signals: z.array(note), next_review: label, gap: note, cheapest_test: note, launch_plan: note.nullable()}),
+  snapshot_id: id,
+  frozen_at: timestamp,
+  host_model: label,
+  claims: z.array(claimSchema),
+  claim_totals: z.strictObject({ corroborated: count, inferred: count, disputed: count }),
+  conflicts: z.array(
+    z.strictObject({ claim_id: id, other_id: id, relation: label, resolution: note }),
+  ),
+  review: z.strictObject({
+    mode: z.enum(['independent', 'ordinary']),
+    submitted_at: timestamp,
+    revealed: z.boolean(),
+    comparison: z.array(z.strictObject({ host: note, reviewer: note, differs: z.boolean() })),
+  }),
+  card: z.strictObject({
+    summary: note,
+    grade: label,
+    score: count,
+    score_band: label,
+    recommendation_threshold: count,
+    numbers: z.array(numberRecordSchema),
+    signals: z.array(note),
+    next_review: label,
+    gap: note,
+    cheapest_test: note,
+    launch_plan: note.nullable(),
+  }),
 });
 export const runSchema = z.strictObject({
-  run_id: id, config: runConfigSchema, started_at: timestamp, state: runState,
-  stages: z.record(stage,stageState), coverage, surf_result: surfResult.nullable(), elapsed_seconds: count,
-  workers: z.array(workerSchema), evidence: z.array(evidenceRow), gaps: z.array(gapSchema),
-  research: researchSchema.nullable(), logs: z.array(z.strictObject({at: timestamp, message: note})),
+  run_id: id,
+  config: runConfigSchema,
+  started_at: timestamp,
+  state: runState,
+  stages: z.record(stage, stageState),
+  coverage,
+  surf_result: surfResult.nullable(),
+  elapsed_seconds: count,
+  workers: z.array(workerSchema),
+  evidence: z.array(evidenceRow),
+  gaps: z.array(gapSchema),
+  research: researchSchema.nullable(),
+  logs: z.array(z.strictObject({ at: timestamp, message: note })),
 });
-export const taskSchema = z.strictObject({task_id: id, run_id: id, platform: label, instruction: note, worker_id: id,
-  due_at: timestamp, status: z.enum(['pending','submitted'])});
-export const materialSchema = z.strictObject({task_id: id, observed_at: timestamp, excerpt: note,
-  price_kind: z.enum(['offer','budget','transaction','unknown']), redacted: z.literal(true),
-  screenshot: z.strictObject({name: label, media_type: z.enum(['image/png','image/jpeg']), data_base64: z.base64().min(4).max(8_000_000), redacted_regions: count}).nullable(),
+export const taskSchema = z.strictObject({
+  task_id: id,
+  run_id: id,
+  platform: label,
+  instruction: note,
+  worker_id: id,
+  due_at: timestamp,
+  status: z.enum(['pending', 'submitted']),
 });
-export const capabilitySchema = z.strictObject({cli_version: label, os: label, sandbox_backend: label, checked_at: timestamp,
-  checks: z.array(z.strictObject({name: label, result: z.enum(['passed','partial','failed','unavailable']), impact: label.nullable()})),
-  inherited: z.array(z.strictObject({name: label, blocked: z.boolean()}))});
-export const decisionSchema = z.strictObject({opportunity_id: uuid, action: z.enum(['approve','pause','abandon']), reason: note.optional()});
+export const materialSchema = z.strictObject({
+  task_id: id,
+  observed_at: timestamp,
+  excerpt: note,
+  price_kind: z.enum(['offer', 'budget', 'transaction', 'unknown']),
+  redacted: z.literal(true),
+  screenshot: z
+    .strictObject({
+      name: label,
+      media_type: z.enum(['image/png', 'image/jpeg']),
+      data_base64: z.base64().min(4).max(8_000_000),
+      redacted_regions: count,
+    })
+    .nullable(),
+});
+export const capabilitySchema = z.strictObject({
+  cli_version: label,
+  os: label,
+  sandbox_backend: label,
+  checked_at: timestamp,
+  checks: z.array(
+    z.strictObject({
+      name: label,
+      result: z.enum(['passed', 'partial', 'failed', 'unavailable']),
+      impact: label.nullable(),
+    }),
+  ),
+  inherited: z.array(z.strictObject({ name: label, blocked: z.boolean() })),
+});
+export const decisionSchema = z.strictObject({
+  opportunity_id: uuid,
+  action: z.enum(['approve', 'pause', 'abandon']),
+  reason: note.optional(),
+});
 export type Opportunity = z.infer<typeof opportunitySchema>;
 export type Run = z.infer<typeof runSchema>;
 export type ManualTask = z.infer<typeof taskSchema>;
 export type ManualMaterial = z.infer<typeof materialSchema>;
-export type ManualTaskView = ManualTask & { material: ManualMaterial | null; confirmation: 'human_confirmed' | null };
+export type ManualTaskView = ManualTask & {
+  material: ManualMaterial | null;
+  confirmation: 'human_confirmed' | null;
+};
 export type Decision = z.infer<typeof decisionSchema>;
 export type CapabilityReport = z.infer<typeof capabilitySchema>;
 export interface OpportunityDetail {
-  opportunity: Opportunity; runs: Run[]; decisions: Decision[];
+  opportunity: Opportunity;
+  runs: Run[];
+  decisions: Decision[];
 }
 export interface RadarApi {
   listOpportunities(): Promise<Opportunity[]>;
@@ -51,16 +154,27 @@ export interface RadarApi {
   cancelRun(id: string): Promise<Run>;
   subscribeRun(id: string, listener: (event: Envelope) => void): () => void;
   listManualTasks(runId?: string): Promise<ManualTaskView[]>;
-  submitMaterial(material: ManualMaterial): Promise<{material_id: string; confirmation: 'human_confirmed'}>;
+  submitMaterial(
+    material: ManualMaterial,
+  ): Promise<{ material_id: string; confirmation: 'human_confirmed' }>;
   getCapabilityReport(): Promise<CapabilityReport>;
-  recordDecision(input: Decision): Promise<{event_id: string}>;
+  recordDecision(input: Decision): Promise<{ event_id: string }>;
 }
 
-export interface CapabilityProbe { probe(): Promise<CapabilityReport> }
-export interface BackendAttempt { binding: Binding; thread_id: string | null; turn_id: string | null }
+export interface CapabilityProbe {
+  probe(): Promise<CapabilityReport>;
+}
+export interface BackendAttempt {
+  binding: Binding;
+  thread_id: string | null;
+  turn_id: string | null;
+}
 export interface CodexBackend extends CapabilityProbe {
-  readonly capabilities: ReadonlyArray<'start'|'events'|'cancel'|'inspect'|'continue'>;
-  start(binding: Binding, profile: RunConfig['profiles'][z.infer<typeof role>]): Promise<BackendAttempt>;
+  readonly capabilities: ReadonlyArray<'start' | 'events' | 'cancel' | 'inspect' | 'continue'>;
+  start(
+    binding: Binding,
+    profile: RunConfig['profiles'][z.infer<typeof role>],
+  ): Promise<BackendAttempt>;
   events(attempt: BackendAttempt): AsyncIterable<Envelope>;
   cancel(attempt: BackendAttempt): Promise<void>;
   inspect(attempt: BackendAttempt): Promise<StageState>;

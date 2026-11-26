@@ -9,7 +9,7 @@
       "title": "独立开发者产品演示短片",
       "status": "整理中",
       "latest_run_id": null,
-      "updated_at": "2026-11-26T14:44:00+09:00"
+      "updated_at": "2026-11-26T14:44:00+08:00"
     },
     {
       "opportunity_id": "10000000-0000-4000-8000-000000000002",
@@ -17,7 +17,7 @@
       "title": "小微团队会议纪要整理",
       "status": "待决策",
       "latest_run_id": null,
-      "updated_at": "2026-11-25T12:00:00+09:00"
+      "updated_at": "2026-11-25T12:00:00+08:00"
     },
     {
       "opportunity_id": "10000000-0000-4000-8000-000000000003",
@@ -25,7 +25,7 @@
       "title": "考试考点路线提醒",
       "status": "已暂停",
       "latest_run_id": null,
-      "updated_at": "2026-11-23T12:00:00+09:00"
+      "updated_at": "2026-11-23T12:00:00+08:00"
     },
     {
       "opportunity_id": "10000000-0000-4000-8000-000000000004",
@@ -33,7 +33,7 @@
       "title": "活动宣传物料延展",
       "status": "证据不足",
       "latest_run_id": null,
-      "updated_at": "2026-11-23T13:00:00+09:00"
+      "updated_at": "2026-11-23T13:00:00+08:00"
     },
     {
       "opportunity_id": "10000000-0000-4000-8000-000000000005",
@@ -41,7 +41,7 @@
       "title": "宠物店节日海报",
       "status": "新发现",
       "latest_run_id": null,
-      "updated_at": "2026-11-26T14:56:00+09:00"
+      "updated_at": "2026-11-26T14:56:00+08:00"
     }
   ],
   "config": {
@@ -95,12 +95,7 @@
         "counterevidence": 0
       },
       "new_qualified": 2,
-      "evidence_ids": [
-        "E-12",
-        "E-07",
-        "E-04",
-        "E-15"
-      ],
+      "evidence_ids": ["E-12", "E-07", "E-04", "E-15"],
       "message": null
     },
     {
@@ -132,11 +127,7 @@
         "counterevidence": 1
       },
       "new_qualified": 1,
-      "evidence_ids": [
-        "E-18",
-        "E-21",
-        "E-22"
-      ],
+      "evidence_ids": ["E-18", "E-21", "E-22"],
       "message": "已完成·覆盖达标"
     }
   ],
@@ -445,7 +436,7 @@
   ],
   "research": {
     "snapshot_id": "SNAP-v1",
-    "frozen_at": "2026-11-26T14:31:00+09:00",
+    "frozen_at": "2026-11-26T14:31:00+08:00",
     "host_model": "gpt-6.2-astra",
     "claims": [
       {
@@ -457,10 +448,7 @@
         "proposed": {
           "statement": "独立开发者愿为 60 秒演示片付费",
           "status": "corroborated",
-          "support": [
-            "E-12",
-            "E-15"
-          ],
+          "support": ["E-12", "E-15"],
           "opposition": [],
           "scope": {
             "buyer_segment": "独立开发者",
@@ -483,12 +471,8 @@
         "proposed": {
           "statement": "常见报价 200–500 元/条",
           "status": "source_statement_checked",
-          "support": [
-            "E-07"
-          ],
-          "opposition": [
-            "E-21"
-          ],
+          "support": ["E-07"],
+          "opposition": ["E-21"],
           "scope": {
             "buyer_segment": "独立开发者",
             "region": null,
@@ -510,9 +494,7 @@
         "proposed": {
           "statement": "需求集中在产品上线前两周",
           "status": "inferred",
-          "support": [
-            "E-12"
-          ],
+          "support": ["E-12"],
           "opposition": [],
           "scope": {
             "buyer_segment": "独立开发者",
@@ -535,13 +517,8 @@
         "proposed": {
           "statement": "AI 工具已能免费完成同等质量",
           "status": "disputed",
-          "support": [
-            "E-18"
-          ],
-          "opposition": [
-            "E-15",
-            "E-22"
-          ],
+          "support": ["E-18"],
+          "opposition": ["E-15", "E-22"],
           "scope": {
             "buyer_segment": "独立开发者",
             "region": null,
@@ -574,9 +551,7 @@
             "basis": null
           },
           "assumptions": [],
-          "gaps": [
-            "缺少重复订单记录"
-          ]
+          "gaps": ["缺少重复订单记录"]
         }
       },
       {
@@ -588,10 +563,7 @@
         "proposed": {
           "statement": "上线前需要准备产品素材",
           "status": "corroborated",
-          "support": [
-            "E-01",
-            "E-02"
-          ],
+          "support": ["E-01", "E-02"],
           "opposition": [],
           "scope": {
             "buyer_segment": "独立开发者",
@@ -614,10 +586,7 @@
         "proposed": {
           "statement": "演示脚本需要与操作同步",
           "status": "corroborated",
-          "support": [
-            "E-03",
-            "E-22"
-          ],
+          "support": ["E-03", "E-22"],
           "opposition": [],
           "scope": {
             "buyer_segment": "独立开发者",
@@ -640,10 +609,7 @@
         "proposed": {
           "statement": "卖家提供单条报价",
           "status": "corroborated",
-          "support": [
-            "E-07",
-            "E-21"
-          ],
+          "support": ["E-07", "E-21"],
           "opposition": [],
           "scope": {
             "buyer_segment": "独立开发者",
@@ -666,9 +632,7 @@
         "proposed": {
           "statement": "脚本可能减少返工",
           "status": "inferred",
-          "support": [
-            "E-03"
-          ],
+          "support": ["E-03"],
           "opposition": [],
           "scope": {
             "buyer_segment": "独立开发者",
@@ -691,9 +655,7 @@
         "proposed": {
           "statement": "版本更新可能带来新需求",
           "status": "inferred",
-          "support": [
-            "E-01"
-          ],
+          "support": ["E-01"],
           "opposition": [],
           "scope": {
             "buyer_segment": "独立开发者",
@@ -716,12 +678,8 @@
         "proposed": {
           "statement": "旧报价适用于本月",
           "status": "disputed",
-          "support": [
-            "E-21"
-          ],
-          "opposition": [
-            "E-07"
-          ],
+          "support": ["E-21"],
+          "opposition": ["E-07"],
           "scope": {
             "buyer_segment": "独立开发者",
             "region": null,
@@ -756,7 +714,7 @@
     ],
     "review": {
       "mode": "independent",
-      "submitted_at": "2026-11-26T14:44:00+09:00",
+      "submitted_at": "2026-11-26T14:44:00+08:00",
       "revealed": true,
       "comparison": [
         {
@@ -793,24 +751,17 @@
             "observation_window": null
           },
           "estimate": null,
-          "interval": [
-            200,
-            500
-          ],
+          "interval": [200, 500],
           "interval_kind": "observed_range",
           "sample": {
             "successes": null,
             "eligible_completed_trials": null
           },
           "formula_id": null,
-          "evidence_refs": [
-            "E-07"
-          ],
+          "evidence_refs": ["E-07"],
           "assumptions": [],
           "missing_inputs": [],
-          "limitations": [
-            "单一来源报价"
-          ],
+          "limitations": ["单一来源报价"],
           "invalidation_conditions": []
         },
         {
@@ -823,10 +774,7 @@
             "observation_window": null
           },
           "estimate": null,
-          "interval": [
-            2,
-            4
-          ],
+          "interval": [2, 4],
           "interval_kind": "scenario_bounds",
           "sample": {
             "successes": null,
@@ -863,9 +811,7 @@
           "formula_id": null,
           "evidence_refs": [],
           "assumptions": [],
-          "missing_inputs": [
-            "完整尝试记录"
-          ],
+          "missing_inputs": ["完整尝试记录"],
           "limitations": [],
           "invalidation_conditions": []
         },
@@ -888,18 +834,12 @@
           "formula_id": null,
           "evidence_refs": [],
           "assumptions": [],
-          "missing_inputs": [
-            "可触达买方数",
-            "购买频次"
-          ],
+          "missing_inputs": ["可触达买方数", "购买频次"],
           "limitations": [],
           "invalidation_conditions": []
         }
       ],
-      "signals": [
-        "多款工具在 12 月有版本发布",
-        "无法估计剩余热度"
-      ],
+      "signals": ["多款工具在 12 月有版本发布", "无法估计剩余热度"],
       "next_review": "7 天后",
       "gap": "缺少第二个独立的付费请求来源。",
       "cheapest_test": "发布一条试做报价，观察 72 小时内的询盘数量。需要你的批准。",
@@ -913,7 +853,7 @@
       "platform": "二手交易 App",
       "instruction": "搜索“产品演示 代做”，按最新排序，截图近 7 天的前 10 条",
       "worker_id": "B",
-      "due_at": "2026-11-26T18:00:00+09:00",
+      "due_at": "2026-11-26T18:00:00+08:00",
       "status": "pending"
     },
     {
@@ -922,7 +862,7 @@
       "platform": "生活方式社区 App",
       "instruction": "请截图：报价区间相关评论",
       "worker_id": "A",
-      "due_at": "2026-11-26T18:00:00+09:00",
+      "due_at": "2026-11-26T18:00:00+08:00",
       "status": "pending"
     },
     {
@@ -931,7 +871,7 @@
       "platform": "二手交易 App",
       "instruction": "核对免费模板的使用条件",
       "worker_id": "C",
-      "due_at": "2026-11-26T18:00:00+09:00",
+      "due_at": "2026-11-26T18:00:00+08:00",
       "status": "pending"
     },
     {
@@ -940,7 +880,7 @@
       "platform": "生活方式社区 App",
       "instruction": "查看预算标注并摘录可见原话",
       "worker_id": "B",
-      "due_at": "2026-11-26T18:00:00+09:00",
+      "due_at": "2026-11-26T18:00:00+08:00",
       "status": "pending"
     }
   ],
@@ -948,7 +888,7 @@
     "cli_version": "0.169.1",
     "os": "Windows 11",
     "sandbox_backend": "windows-restricted",
-    "checked_at": "2026-11-26T14:00:00+09:00",
+    "checked_at": "2026-11-26T14:00:00+08:00",
     "checks": [
       {
         "name": "命令写隔离",
@@ -1004,7 +944,7 @@
   },
   "material": {
     "task_id": "T-04",
-    "observed_at": "2026-11-26T14:42:00+09:00",
+    "observed_at": "2026-11-26T14:42:00+08:00",
     "excerpt": "合成示例：可见文字标注为预算。",
     "price_kind": "budget",
     "redacted": true,
@@ -1027,7 +967,7 @@
     {
       "run_id": "RUN-0409",
       "opportunity_id": "10000000-0000-4000-8000-000000000002",
-      "started_at": "2026-11-25T12:00:00+09:00",
+      "started_at": "2026-11-25T12:00:00+08:00",
       "state": "awaiting-decision",
       "stages": {
         "surfing": "completed",
@@ -1045,7 +985,7 @@
     {
       "run_id": "RUN-0408",
       "opportunity_id": "10000000-0000-4000-8000-000000000003",
-      "started_at": "2026-11-23T12:00:00+09:00",
+      "started_at": "2026-11-23T12:00:00+08:00",
       "state": "paused",
       "stages": {
         "surfing": "paused"
@@ -1055,7 +995,7 @@
     {
       "run_id": "RUN-0407",
       "opportunity_id": "10000000-0000-4000-8000-000000000004",
-      "started_at": "2026-11-23T13:00:00+09:00",
+      "started_at": "2026-11-23T13:00:00+08:00",
       "state": "completed",
       "stages": {
         "surfing": "completed",

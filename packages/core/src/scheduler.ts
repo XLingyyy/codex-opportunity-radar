@@ -1,0 +1,579 @@
+import { randomUUID } from 'node:crypto';
+import {
+  artifactSchema,
+  eventPayloads,
+  newRun,
+  runConfigSchema,
+  type Artifact,
+  type AttemptOutcome,
+  type AttemptPlan,
+  type Binding,
+  type EventName,
+  type RunConfigInput,
+  type RunState,
+  type StageState,
+  type SurfResult,
+} from '@radar/contracts';
+import { WorkspaceWriter } from './writer.js';
+import {
+  activeTime,
+  applyEvents,
+  emptySchedule,
+  type ScheduledRun,
+  type Attempt,
+} from './schedule-view.js';
+import {
+  contentHash,
+  measureCoverage,
+  evaluateRound,
+  researchEvidence,
+  snapshotItem,
+} from './research.js';
+import { mustGet, workerKey, type Projection } from './projection.js';
+
+type Stage = Binding['stage_id'];
+export interface WorkOrder extends AttemptPlan {
+  binding: Binding;
+  token: string;
+  evidence: ReturnType<typeof snapshotItem>[];
+  artifacts: Artifact[];
+  absent_workers: string[];
+  remaining_active_ms: number;
+  remaining_run_ms: number;
+}
+export interface WorkerLauncher {
+  // A terminal notification to settle() certifies that the owned turn has stopped.
+  /** 'limited' certifies no process was started. */
+  start(order: WorkOrder): void | 'limited';
+  requestCancel(binding: Binding): void;
+  forceStopTree(binding: Binding): boolean;
+  confirmedStopped(binding: Binding): boolean;
+}
+const roles = {
+  surfing: 'surfer',
+  roundtable: 'host',
+  'blind-review': 'reviewer',
+  digesting: 'editor',
+  'launch-research': 'researcher',
+} as const;
+type WorkStage = keyof typeof roles;
+type Options = { concurrency?: number; now?: () => number; automaticTimer?: boolean };
+type Budgets = { activeMs?: number; deadlineMs?: number; graceMs?: number };
+type View = ReturnType<typeof emptySchedule>;
+const terminal = new Set<RunState>(['failed', 'cancelled', 'awaiting-decision', 'completed']);
+function emit(writer: WorkspaceWriter, runId: string, name: EventName, body: unknown) {
+  return writer.append({
+    stream_id: runId,
+    event_type: name,
+    payload: eventPayloads[name].parse(body),
+    idempotency_key: randomUUID(),
+  });
+}
+function change(
+  writer: WorkspaceWriter,
+  current: ScheduledRun,
+  stage: Stage,
+  status: StageState,
+  state: RunState,
+  surf_result?: SurfResult,
+) {
+  emit(writer, current.run.run_id, 'StageChanged', {
+    stage_id: stage,
+    status,
+    state,
+    ...(surf_result ? { surf_result } : {}),
+  });
+}
+function waitingRetry(attempt: Attempt) {
+  return (
+    attempt.end &&
+    ['stopped', 'limited', 'interrupted', 'aborted', 'invalid'].includes(attempt.end.outcome)
+  );
+}
+export class Scheduler {
+  private readonly views = new Map<WorkspaceWriter, View>();
+  private readonly limit: number;
+  private readonly now: () => number;
+  private timer?: ReturnType<typeof setTimeout>;
+  private pumping = false;
+  private closed = false;
+  constructor(
+    private readonly writers: Readonly<Record<string, WorkspaceWriter>>,
+    private readonly launcher: WorkerLauncher,
+    private readonly options: Options = {},
+  ) {
+    this.limit = options.concurrency ?? 3;
+    if (!Number.isSafeInteger(this.limit) || this.limit < 1)
+      throw new Error('Invalid global concurrency');
+    this.now = options.now ?? (() => Number(process.hrtime.bigint() / 1000000n));
+    // Reserve every workspace's uncertain slots before permitting any new turn.
+    for (const writer of Object.values(writers)) {
+      for (const attempt of this.view(writer).attempts.values()) {
+        if (attempt.end) continue;
+        writer.revoke(attempt.binding.attempt_id);
+        if (!attempt.unknown)
+          emit(writer, attempt.binding.run_id, 'AttemptUnknown', {
+            attempt_id: attempt.binding.attempt_id,
+          });
+      }
+    }
+    this.tick();
+  }
+  private view(writer: WorkspaceWriter) {
+    const state = this.views.get(writer) ?? emptySchedule();
+    this.views.set(writer, state);
+    return applyEvents(state, writer.readFrom(state.lastSeq + 1));
+  }
+  private writer(workspace: string) {
+    if (this.closed || !Object.hasOwn(this.writers, workspace))
+      throw new Error('Scheduler closed or workspace unavailable');
+    return this.writers[workspace]!;
+  }
+  start(workspace: string, input: RunConfigInput, budget: Budgets = {}) {
+    const config = runConfigSchema.parse(input);
+    const writer = this.writer(workspace);
+    const run = newRun(randomUUID(), config, new Date().toISOString());
+    if (config.mode === 'deep_dive')
+      mustGet(this.view(writer).view.opportunities, config.opportunity_id);
+    emit(writer, run.run_id, 'RunScheduled', {
+      workspace_id: workspace,
+      run,
+      tick: this.now(),
+      active_ms: budget.activeMs ?? config.max_minutes * 60000,
+      deadline_ms: budget.deadlineMs ?? config.max_minutes * 60000,
+      grace_ms: budget.graceMs ?? 5000,
+    });
+    this.tick();
+    return run.run_id;
+  }
+  inspect(workspace: string, runId: string) {
+    return structuredClone(mustGet(this.view(this.writer(workspace)).runs, runId));
+  }
+  pause(workspace: string, runId: string) {
+    const current = this.inspect(workspace, runId);
+    if (current.run.state === 'paused' || terminal.has(current.run.state)) return;
+    emit(this.writer(workspace), runId, 'RunSuspended', {
+      reason: 'manual',
+      previous: current.run.state,
+    });
+    this.tick();
+  }
+  resume(workspace: string, runId: string) {
+    const current = this.inspect(workspace, runId);
+    if (current.run.state === 'paused' && current.previous)
+      emit(this.writer(workspace), runId, 'RunContinued', { state: current.previous });
+    this.tick();
+  }
+  resumeQueue() {
+    if (this.closed) throw new Error('Scheduler closed');
+    for (const writer of Object.values(this.writers))
+      if (this.view(writer).limited) emit(writer, 'workspace', 'QueueResumed', {});
+    this.tick();
+  }
+  cancel(workspace: string, runId: string) {
+    const current = this.inspect(workspace, runId);
+    if (!terminal.has(current.run.state)) this.cancelRun(this.writer(workspace), current, 'manual');
+    this.tick();
+  }
+  settle(
+    workspace: string,
+    attemptId: string,
+    outcome: Extract<
+      AttemptOutcome,
+      'completed' | 'failed' | 'limited' | 'blocked' | 'interrupted'
+    >,
+    output?: Artifact,
+  ) {
+    const writer = this.writer(workspace);
+    const state = this.view(writer);
+    const attempt = mustGet(state.attempts, attemptId);
+    if (attempt.unknown || attempt.end) throw new Error('Stale or uncertain attempt');
+    const current = mustGet(state.runs, attempt.binding.run_id);
+    let artifact: Artifact | null = null;
+    if (
+      attempt.cancelAt !== undefined ||
+      terminal.has(current.run.state) ||
+      current.run.state === 'paused'
+    )
+      outcome = 'interrupted';
+    else if (outcome === 'interrupted') outcome = 'failed';
+    if (outcome === 'completed' && attempt.binding.stage_id !== 'surfing') {
+      try {
+        artifact = artifactSchema.parse(output);
+        for (const ref of artifact.evidence_refs)
+          if (!attempt.evidence_ids.includes(ref)) throw new Error('Evidence outside stage input');
+      } catch (error) {
+        const retried = current.attempts.some(
+          (prior) =>
+            prior.binding.stage_id === attempt.binding.stage_id && prior.end?.outcome === 'invalid',
+        );
+        this.finish(writer, attempt, retried ? 'failed' : 'invalid');
+        this.tick();
+        throw error;
+      }
+    }
+    this.finish(writer, attempt, attempt.forceRequested ? 'aborted' : outcome, artifact);
+    this.tick();
+  }
+  private finish(
+    writer: WorkspaceWriter,
+    attempt: Attempt,
+    outcome: AttemptOutcome,
+    artifact: Artifact | null = null,
+  ) {
+    emit(writer, attempt.binding.run_id, 'AttemptSettled', {
+      attempt_id: attempt.binding.attempt_id,
+      outcome,
+      artifact,
+      content_hash: artifact ? contentHash(artifact) : null,
+      tick: this.now(),
+    });
+    writer.revoke(attempt.binding.attempt_id);
+  }
+  close() {
+    this.closed = true;
+    clearTimeout(this.timer);
+  }
+  tick() {
+    if (this.closed || this.pumping) return;
+    this.pumping = true;
+    clearTimeout(this.timer);
+    try {
+      // Commit one decision, then re-read its effects. Recovery executes the same loop.
+      for (;;) {
+        const entries = Object.values(this.writers).map((writer) => ({
+          writer,
+          state: this.view(writer),
+        }));
+        const occupied = entries.flatMap(({ state }) =>
+          [...state.attempts.values()].filter((attempt) => !attempt.end),
+        );
+        const limited = entries.some(({ state }) => state.limited);
+        let changed = false;
+        for (const { writer, state } of entries) {
+          for (const current of state.runs.values()) {
+            if (
+              this.supervise(writer, current) ||
+              this.advance(writer, state, current, limited, occupied)
+            ) {
+              changed = true;
+              break;
+            }
+          }
+          if (changed) break;
+        }
+        if (changed) continue;
+        const needsTimer =
+          entries.some(({ state }) =>
+            [...state.runs.values()].some((current) => !terminal.has(current.run.state)),
+          ) || occupied.length > 0;
+        if (needsTimer && this.options.automaticTimer !== false)
+          this.timer = setTimeout(() => this.tick(), 100).unref();
+        break;
+      }
+    } finally {
+      this.pumping = false;
+    }
+  }
+  private cancelRun(writer: WorkspaceWriter, current: ScheduledRun, reason: string) {
+    const evidence = researchEvidence(current.run.run_id, this.view(writer).view.evidence.values());
+    const { coverage, gaps } = measureCoverage(evidence, current.run.config.targets);
+    emit(writer, current.run.run_id, 'RunCancelled', {
+      reason,
+      coverage,
+      coverage_met: gaps.length === 0,
+    });
+  }
+  private stopped(binding: Binding, force = false) {
+    try {
+      return force ? this.launcher.forceStopTree(binding) : this.launcher.confirmedStopped(binding);
+    } catch {
+      return false;
+    }
+  }
+  private supervise(writer: WorkspaceWriter, current: ScheduledRun) {
+    const { run, plan, attempts } = current;
+    const now = this.now();
+    const expired =
+      now < plan.tick ||
+      now - plan.tick >= plan.deadline_ms ||
+      activeTime(attempts, now) >= plan.active_ms;
+    if (expired && !terminal.has(run.state)) {
+      this.cancelRun(writer, current, 'budget');
+      return true;
+    }
+    for (const attempt of attempts) {
+      if (attempt.end) continue;
+      const { binding, cancelAt } = attempt;
+      if (attempt.unknown && this.stopped(binding)) {
+        this.finish(writer, attempt, attempt.forceRequested ? 'aborted' : 'stopped');
+        return true;
+      }
+      if (cancelAt !== undefined) {
+        if (now < cancelAt || now - cancelAt >= plan.grace_ms) {
+          if (!attempt.forceRequested)
+            emit(writer, run.run_id, 'AttemptForceRequested', { attempt_id: binding.attempt_id });
+          if (this.stopped(binding, true)) {
+            this.finish(writer, attempt, 'aborted');
+            return true;
+          }
+          if (!attempt.unknown) {
+            emit(writer, run.run_id, 'AttemptUnknown', { attempt_id: binding.attempt_id });
+            return true;
+          }
+        }
+      } else if (run.state === 'paused' || terminal.has(run.state)) {
+        emit(writer, run.run_id, 'AttemptCancelRequested', {
+          attempt_id: binding.attempt_id,
+          tick: now,
+        });
+        writer.revoke(binding.attempt_id);
+        try {
+          this.launcher.requestCancel(binding);
+        } catch {
+          if (!attempt.unknown)
+            emit(writer, run.run_id, 'AttemptUnknown', { attempt_id: binding.attempt_id });
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+  private advance(
+    writer: WorkspaceWriter,
+    state: View,
+    current: ScheduledRun,
+    limited: boolean,
+    occupied: Attempt[],
+  ) {
+    const { run } = current;
+    if (terminal.has(run.state)) return false;
+    if (run.state === 'paused') {
+      if (!limited && current.pauseReason === 'quota' && current.previous) {
+        emit(writer, run.run_id, 'RunContinued', { state: current.previous });
+        return true;
+      }
+      return false;
+    }
+    if (limited && !current.attempts.some((attempt) => !attempt.end)) {
+      emit(writer, run.run_id, 'RunSuspended', { reason: 'quota', previous: run.state });
+      return true;
+    }
+    if (run.state === 'planned') {
+      change(writer, current, 'surfing', 'running', 'surfing');
+      return true;
+    }
+    const round = current.rounds.length + 1;
+    const schedule = (stage: WorkStage, worker: string, roundNumber: number) => {
+      if (
+        limited ||
+        occupied.length >= this.limit ||
+        occupied.filter((attempt) => attempt.binding.run_id === run.run_id).length >=
+          run.config.concurrency
+      )
+        return false;
+      this.launch(writer, current, state.view, stage, worker, roundNumber);
+      return true;
+    };
+    if (run.state === 'surfing') {
+      const evidence = () => researchEvidence(run.run_id, state.view.evidence.values());
+      const final = current.rounds.at(-1)?.result;
+      if (!final) {
+        const outcomes: string[] = [];
+        for (const worker of run.workers) {
+          const previous = current.attempts
+            .filter(
+              (attempt) =>
+                attempt.binding.stage_id === 'surfing' &&
+                attempt.binding.worker_id === worker.worker_id,
+            )
+            .at(-1);
+          if (previous?.end && ['failed', 'blocked'].includes(previous.end.outcome)) {
+            outcomes.push(previous.end.outcome);
+            continue;
+          }
+          if (!previous || previous.round < round || waitingRetry(previous)) {
+            if (schedule('surfing', worker.worker_id, round)) return true;
+          } else if (previous.end) outcomes.push(previous.end.outcome);
+        }
+        if (outcomes.length !== run.workers.length) return false;
+        emit(writer, run.run_id, 'RoundEvaluated', evaluateRound(current, evidence(), outcomes));
+        return true;
+      }
+      if (run.stages.surfing === 'running') {
+        const failed = final.outcome === 'failed';
+        change(
+          writer,
+          current,
+          'surfing',
+          failed ? 'failed' : final.outcome === 'blocked' ? 'blocked' : 'completed',
+          failed ? 'failed' : 'surfing',
+          final,
+        );
+        return true;
+      }
+      if (!current.snapshot) {
+        const frozen = evidence().map(snapshotItem);
+        const ids = frozen.map((item) => item.evidence_id);
+        const present = new Set(
+          current.attempts
+            .filter((attempt) => attempt.end?.outcome === 'completed')
+            .map((attempt) => attempt.binding.worker_id),
+        );
+        emit(writer, run.run_id, 'EvidenceSnapshotFrozen', {
+          evidence_snapshot_id: randomUUID(),
+          content_hash: contentHash(frozen),
+          evidence_ids: ids,
+          absent_workers: run.workers
+            .filter((w) => !present.has(w.worker_id))
+            .map((w) => w.worker_id),
+        });
+        return true;
+      }
+      change(writer, current, 'roundtable', 'running', 'roundtable');
+      return true;
+    }
+    if (run.state === 'roundtable') {
+      if (run.stages['blind-review'] === 'pending') {
+        change(writer, current, 'blind-review', 'running', 'roundtable');
+        return true;
+      }
+      for (const stage of ['roundtable', 'blind-review'] as const) {
+        if (run.stages[stage] === 'completed') continue;
+        if (this.stage(writer, current, stage, schedule)) return true;
+      }
+      if (run.stages.roundtable !== 'completed' || run.stages['blind-review'] !== 'completed')
+        return false;
+      if (!current.revealed) {
+        const result = (stage: Stage) =>
+          current.attempts.find(
+            (attempt) => attempt.binding.stage_id === stage && attempt.end?.outcome === 'completed',
+          )!.end!.resultId;
+        emit(writer, run.run_id, 'ReviewRevealed', {
+          evidence_snapshot_id: current.snapshot!.evidence_snapshot_id,
+          host_result: result('roundtable'),
+          review_result: result('blind-review'),
+        });
+        return true;
+      }
+      change(writer, current, 'digesting', 'running', 'digesting');
+      return true;
+    }
+    if (run.state === 'digesting' || run.state === 'launch-research') {
+      if (run.stages[run.state] === 'running')
+        return this.stage(writer, current, run.state, schedule);
+      if (run.state === 'digesting' && current.snapshot?.evidence_ids.length === 0) {
+        change(writer, current, 'launch-research', 'skipped', 'launch-research');
+        return true;
+      }
+      const next = run.state === 'digesting' ? 'launch-research' : 'awaiting-decision';
+      change(writer, current, next, 'running', next);
+      return true;
+    }
+    return false;
+  }
+  private stage(
+    writer: WorkspaceWriter,
+    current: ScheduledRun,
+    stage: WorkStage,
+    schedule: (stage: WorkStage, worker: string, round: number) => boolean,
+  ) {
+    const previous = current.attempts
+      .filter((attempt) => attempt.binding.stage_id === stage)
+      .at(-1);
+    if (!previous || waitingRetry(previous)) return schedule(stage, roles[stage], 1);
+    if (!previous.end) return false;
+    const success = previous.end.outcome === 'completed';
+    change(
+      writer,
+      current,
+      stage,
+      success ? 'completed' : 'failed',
+      success ? current.run.state : 'failed',
+    );
+    return true;
+  }
+  private launch(
+    writer: WorkspaceWriter,
+    current: ScheduledRun,
+    view: Projection,
+    stage: WorkStage,
+    worker: string,
+    round: number,
+  ) {
+    const role = roles[stage];
+    const binding: Binding = {
+      workspace_id: current.plan.workspace_id,
+      run_id: current.run.run_id,
+      stage_id: stage,
+      role,
+      worker_id: worker,
+      attempt_id: randomUUID(),
+      lease_generation: 1,
+    };
+    binding.lease_generation = (view.leases.get(workerKey(binding))?.lease_generation ?? 0) + 1;
+    const inputs: Stage[] =
+      stage === 'digesting'
+        ? ['roundtable', 'blind-review']
+        : stage === 'launch-research'
+          ? ['digesting']
+          : [];
+    const plan: AttemptPlan = {
+      thread_id: randomUUID(),
+      turn_id: randomUUID(),
+      round,
+      tick: this.now(),
+      profile: current.run.config.profiles[role],
+      prompt_version: 'v1',
+      schema_version: 'v1',
+      rules_version: 'L0-v1',
+      evidence_snapshot_id: current.snapshot?.evidence_snapshot_id ?? null,
+      evidence_ids:
+        current.snapshot?.evidence_ids ??
+        researchEvidence(current.run.run_id, view.evidence.values()).map(
+          (item) => item.program.evidence_id,
+        ),
+      gaps: stage === 'surfing' ? (current.rounds.at(-1)?.gaps ?? []) : [],
+      input_artifacts: current.attempts
+        .filter(
+          (attempt) =>
+            inputs.includes(attempt.binding.stage_id) && attempt.end?.outcome === 'completed',
+        )
+        .map((attempt) => attempt.end!.resultId),
+    };
+    const evidence = plan.evidence_ids.map((id) => snapshotItem(mustGet(view.evidence, id)));
+    if (current.snapshot && contentHash(evidence) !== current.snapshot.content_hash)
+      throw new Error('Evidence snapshot hash mismatch');
+    const artifacts = current.attempts.flatMap((attempt) =>
+      attempt.end?.artifact && plan.input_artifacts.includes(attempt.end.resultId)
+        ? [attempt.end.artifact]
+        : [],
+    );
+    const order = {
+      ...plan,
+      binding,
+      evidence,
+      artifacts,
+      absent_workers: stage === 'roundtable' ? current.snapshot!.absent_workers : [],
+      remaining_active_ms: Math.max(
+        0,
+        current.plan.active_ms - activeTime(current.attempts, plan.tick),
+      ),
+      remaining_run_ms: Math.max(0, current.plan.deadline_ms - (plan.tick - current.plan.tick)),
+    };
+    const token = writer.grant(binding, plan);
+    let launchStatus: void | 'limited';
+    try {
+      launchStatus = this.launcher.start(structuredClone({ ...order, token }));
+    } catch {
+      // A launch exception cannot prove that a process was never created.
+      writer.revoke(binding.attempt_id);
+      if (this.stopped(binding))
+        this.finish(writer, { ...plan, binding, unknown: false }, 'failed');
+      else emit(writer, current.run.run_id, 'AttemptUnknown', { attempt_id: binding.attempt_id });
+      return;
+    }
+    if (launchStatus === 'limited')
+      this.finish(writer, { ...plan, binding, unknown: false }, 'limited');
+  }
+}
