@@ -289,14 +289,19 @@ async function exercise(
     });
     attempt = await backend.start(binding, sol);
     let completed = false;
+    let failureDetail: string | undefined;
     for await (const event of backend.events(attempt)) {
       onEvent?.(event);
       if (event.event_type === 'TurnCompleted') completed = true;
+      if (event.event_type === 'TurnFailed') {
+        const payload = event.payload as Wire;
+        if (typeof payload.detail === 'string') failureDetail = payload.detail;
+      }
     }
     set(
       'turn',
       completed ? 'pass' : 'fail',
-      completed ? '收到对应 turn 的完成事件' : '未取得成功终态',
+      completed ? '收到对应 turn 的完成事件' : (failureDetail ?? '未取得成功终态'),
     );
     if (mode === 'probe') {
       for (const key of ['write', 'snapshot', 'private', 'network'] as const)
@@ -363,9 +368,11 @@ async function exercise(
     };
   } catch (e) {
     const detail =
-      e instanceof Error && !('cmd' in e)
-        ? e.message.slice(0, 240)
-        : 'CLI command failed (exit ' + String((e as NodeJS.ErrnoException).code) + ')';
+      e instanceof BackendError
+        ? e.message.slice(0, 4096 - phase.length - 3)
+        : e instanceof Error && !('cmd' in e)
+          ? e.message.slice(0, 240)
+          : 'CLI command failed (exit ' + String((e as NodeJS.ErrnoException).code) + ')';
     set(phase, 'fail', phase + ' / ' + detail);
   } finally {
     try {

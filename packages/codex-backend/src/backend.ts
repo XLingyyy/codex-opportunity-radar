@@ -125,7 +125,7 @@ export class AppServerBackend implements CodexBackend {
     const cwd = resolve(input.cwd);
     let isolation: string[] = [];
     const fail = (e: BackendError) => {
-      s.emit('TurnFailed', { kind: e.kind });
+      s.emit('TurnFailed', { kind: e.kind, ...(e.kind === 'crash' && { detail: e.message }) });
       void s.client.stop().catch(() => {});
     };
     const connect = (overrides: string[]) => {
@@ -220,7 +220,7 @@ export class AppServerBackend implements CodexBackend {
       s.attempt.thread_id = reply.thread.id;
       const after = await inventory(s.client, cwd, reply.thread.id);
       this.options.onInventory?.(summarize(before, after));
-      enforce(after, binding.role, profile.model, profile.reasoning);
+      enforce(before, after, binding.role, profile.model, profile.reasoning);
       this.options.onPolicyVerified?.();
       const started = await s.client.request('turn/start', {
         threadId: reply.thread.id,

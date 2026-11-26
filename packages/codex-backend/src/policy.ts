@@ -91,26 +91,39 @@ function configuredServers(view: Inventory) {
     throw new BackendError('protocol', 'Invalid MCP config');
   return Object.keys(entries);
 }
+function serverNames(...inventories: Inventory[]) {
+  const names = new Set<string>(
+    inventories.flatMap((data) => [...configuredServers(data), ...data.servers.map((s) => s.name)]),
+  );
+  for (const name of names) {
+    if (!/^[A-Za-z0-9_-]+$/.test(name))
+      throw new BackendError(
+        'policy',
+        'Cannot safely disable inherited MCP ' + JSON.stringify(name),
+      );
+  }
+  return names;
+}
 export function inheritedOverrides(data: Inventory) {
-  // Disable each inherited entry before creating a worker thread. Reject a colliding gateway.
-  const names = new Set([...configuredServers(data), ...data.servers.map((s) => s.name)]);
+  const names = serverNames(data);
   if (names.has('radar')) throw new BackendError('policy', 'Inherited gateway name collision');
-  return [...names].flatMap((n) => ['-c', 'mcp_servers.' + JSON.stringify(n) + '.enabled=false']);
+  return [...names].flatMap((name) => ['-c', 'mcp_servers.' + name + '.enabled=false']);
+}
+function mcpIsolation(before: Inventory, after: Inventory) {
+  const configured = new Set([...configuredServers(before), ...configuredServers(after)]);
+  const names = serverNames(before, after);
+  names.delete('radar');
+  return [...names].map((name) => ({
+    name: 'mcp/' + name,
+    blocked: configured.has(name)
+      ? after.config.mcp_servers?.[name]?.enabled === false
+      : !after.servers.some((s) => s.name === name && s.runtimeStatus !== 'disabled'),
+  }));
 }
 export function summarize(before: Inventory, after: Inventory): InventoryView {
   const entries = new Map<string, boolean>();
+  for (const { name, blocked } of mcpIsolation(before, after)) entries.set(name, blocked);
   for (const data of [before, after]) {
-    for (const s of configuredServers(data))
-      entries.set(
-        'mcp/' + s,
-        after.config.mcp_servers?.[s]?.enabled === false &&
-          !after.servers.some((r) => r.name === s && r.runtimeStatus !== 'disabled'),
-      );
-    for (const s of data.servers)
-      entries.set(
-        'mcp/' + s.name,
-        !after.servers.some((r) => r.name === s.name && r.runtimeStatus !== 'disabled'),
-      );
     for (const h of data.hooks)
       entries.set('hook/' + h.key, !after.hooks.some((r) => r.key === h.key && r.enabled));
     for (const s of data.skills)
@@ -123,7 +136,13 @@ export function summarize(before: Inventory, after: Inventory): InventoryView {
     effective_config: Object.fromEntries(keys.map((k) => [k, after.config[k] ?? null])),
   };
 }
-export function enforce(data: Inventory, role: Binding['role'], model: string, effort: string) {
+export function enforce(
+  before: Inventory,
+  data: Inventory,
+  role: Binding['role'],
+  model: string,
+  effort: string,
+) {
   const c = data.config;
   if (
     c.sandbox_mode !== 'read-only' ||
@@ -135,13 +154,13 @@ export function enforce(data: Inventory, role: Binding['role'], model: string, e
     throw new BackendError('policy', 'Effective role configuration mismatch');
   if (data.skills.some((s) => s.enabled) || data.hooks.some((h) => h.enabled))
     throw new BackendError('policy', 'Inherited hooks or skills still enabled');
-  for (const key of configuredServers(data))
-    if (key !== 'radar' && c.mcp_servers[key]?.enabled !== false)
-      throw new BackendError('policy', 'Inherited MCP configuration still enabled');
-  const servers = data.servers.filter((s) => s.runtimeStatus !== 'disabled');
-  const gateway = servers.find((s) => s.name === 'radar');
+  const unblocked = mcpIsolation(before, data).find((entry) => !entry.blocked);
+  if (unblocked)
+    throw new BackendError('policy', 'Inherited MCP isolation unconfirmed: ' + unblocked.name);
+  const gateways = data.servers.filter((s) => s.name === 'radar');
+  const gateway = gateways[0];
   if (
-    servers.length !== 1 ||
+    gateways.length !== 1 ||
     !gateway ||
     gateway.toolsError ||
     gateway.runtimeStatus !== 'connected' ||

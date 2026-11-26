@@ -9,6 +9,7 @@ import {
   type Wire,
 } from './protocol.js';
 import { launch, killTree, type Command } from './process.js';
+import { StderrTail } from './stderr.js';
 export interface Audit {
   action: 'denied' | 'ignored';
   method: string;
@@ -16,7 +17,7 @@ export interface Audit {
 export class AppServerClient {
   readonly child;
   readonly closed: Promise<void>;
-  private stopping?: Promise<void>;
+  private reaping?: Promise<void>;
   private fault?: BackendError;
   private pending = new Map<
     number,
@@ -47,15 +48,23 @@ export class AppServerClient {
       scratch,
     );
     this.closed = new Promise((resolve) => this.child.once('close', () => resolve()));
-    this.child.stderr.resume();
-    this.child.on('error', () =>
-      this.fail(new BackendError('crash', 'Could not start app-server')),
-    );
-    this.child.on('exit', () => this.fail(new BackendError('crash', 'App-server exited')));
-    this.child.on('message', () => this.fail(new BackendError('crash', 'Owned app-server exited')));
-    this.child.stdin.on('error', () =>
-      this.fail(new BackendError('crash', 'App-server input closed')),
-    );
+    const stderr = new StderrTail();
+    this.child.stderr.on('data', (chunk: Buffer) => stderr.write(chunk));
+    let exiting = false;
+    const crash = async (message: string) => {
+      if (exiting || this.fault) return;
+      exiting = true;
+      for (const p of this.pending.values()) clearTimeout(p.timer);
+      // The owner's IPC exit notice can precede its last stderr bytes. Reaping also
+      // closes inherited handles so we can read the tail after the streams drain.
+      await this.reap().catch(() => {});
+      const detail = stderr.diagnostic();
+      this.fail(new BackendError('crash', detail ? message + '\nstderr: ' + detail : message));
+    };
+    this.child.on('error', () => void crash('Could not start app-server'));
+    this.child.on('exit', () => void crash('App-server exited'));
+    this.child.on('message', () => void crash('Owned app-server exited'));
+    this.child.stdin.on('error', () => void crash('App-server input closed'));
     let pending = Buffer.alloc(0);
     this.child.stdout.on('data', (chunk: Buffer) => {
       if (this.fault) return;
@@ -76,7 +85,7 @@ export class AppServerClient {
       }
     });
   }
-  private fail(error: BackendError) {
+  private fail(error: BackendError, notify = true) {
     if (this.fault) return;
     this.fault = error;
     for (const p of this.pending.values()) {
@@ -84,7 +93,7 @@ export class AppServerClient {
       p.reject(error);
     }
     this.pending.clear();
-    if (!this.stopping) this.onFailure(error);
+    if (notify) this.onFailure(error);
   }
   private send(value: Wire) {
     this.child.stdin.write(JSON.stringify(value) + '\n');
@@ -141,14 +150,17 @@ export class AppServerClient {
     this.send({ method: 'initialized' });
     return info;
   }
-  stop() {
-    if (!this.stopping) {
-      this.stopping = killTree(this.child, this.closed).catch((error) => {
-        this.stopping = undefined;
+  private reap() {
+    if (!this.reaping) {
+      this.reaping = killTree(this.child, this.closed).catch((error) => {
+        this.reaping = undefined;
         throw error;
       });
-      this.fail(new BackendError('crash', 'App-server stopped'));
     }
-    return this.stopping;
+    return this.reaping;
+  }
+  stop() {
+    this.fail(new BackendError('crash', 'App-server stopped'), false);
+    return this.reap();
   }
 }

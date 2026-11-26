@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -39,6 +40,27 @@ if (
 )
   process.exit(2);
 const cwd = process.cwd();
+async function crashWithDiagnostic() {
+  const log =
+    'discarded-prefix TOKEN=' +
+    'secret-fragment'.repeat(360) +
+    '\n' +
+    'context line\n'.repeat(200) +
+    'invalid transport at ' +
+    homedir() +
+    '/config\n' +
+    'Authorization: Bearer bearer-secret\nOPENAI_API_KEY=key-secret\n' +
+    '{"access_token":"token-secret"}\nsk-proj-synthetic-secret\nfinal diagnostic';
+  await new Promise((done) => process.stderr.write(log, done));
+  process.exit(17);
+}
+if (scenario === 'startup-stderr') await crashWithDiagnostic();
+const inherited =
+  scenario === 'inherit'
+    ? ['unreal-mcp', 'cua_repl']
+    : scenario.startsWith('unsafe:')
+      ? [scenario.slice('unsafe:'.length)]
+      : [];
 const config = Object.fromEntries(
   args.flatMap((arg, i) =>
     args[i - 1] === '-c' ? [arg.split('=').map((x) => x.replace(/^"|"$/g, ''))] : [],
@@ -138,6 +160,7 @@ async function run() {
   if (scenario === 'crash') {
     process.exit(17);
   }
+  if (scenario === 'turn-stderr') await crashWithDiagnostic();
   if (scenario === 'quota' || scenario === 'auth') {
     finish('failed', scenario === 'quota' ? 'usageLimitExceeded' : 'unauthorized');
     return;
@@ -275,19 +298,24 @@ async function handle(message) {
       reply({
         config: {
           ...config,
-          ...(scenario === 'inherit' &&
-          !args.some((s) => s.includes('extra') && s.endsWith('false'))
-            ? { mcp_servers: { extra: { enabled: true } } }
-            : {}),
+          mcp_servers: Object.fromEntries(
+            inherited.map((name) => [
+              name,
+              { enabled: config['mcp_servers.' + name + '.enabled'] !== 'false' },
+            ]),
+          ),
         },
         origins: {},
       });
       break;
     case 'mcpServerStatus/list':
       reply({
-        data: params.threadId
-          ? [mcp('radar'), ...(scenario === 'leak' ? [mcp('unwanted')] : [])]
-          : [],
+        data: [
+          ...inherited.map(mcp),
+          ...(params.threadId
+            ? [mcp('radar'), ...(scenario === 'leak' ? [mcp('unwanted')] : [])]
+            : []),
+        ],
         nextCursor: null,
       });
       break;

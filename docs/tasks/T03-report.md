@@ -97,3 +97,20 @@ npm run smoke:codex -- --workspace "$smokeDir"
 - 假 CLI 最初用目录复制模拟生成 schema，在测试临时目录中得到空输出。改为逐目录读取、逐文件写出生成结果，并断言差异场景也必须得到实际 64 位十六进制 hash。正式探针一直调用所选 CLI 生成 schema。
 - 加入控制器骤停用例后，Node 24、Node 22 都曾出现 77 项中 1 项失败。现场检查显示 owner 和孙进程已经退出，但最终文件回执缺失。改为在启动前记录命名 Job 的绑定，恢复时向内核查询其存续和活跃进程数。类型检查与 lint 还分别发现过 Windows 子进程的可空管道类型和测试中的变量声明问题，已修正。
 - 实测平台为 Windows，POSIX 进程组路径尚未在 POSIX 机器上执行。本次验证覆盖假服务器通信、真实本地进程和持久提交；真实 CLI 开关、配置覆盖语义、宿主沙箱、线上认证与搜索由上面的手动脚本核验。G4 的链接、兄弟 run、其他读取通道及独立盲审认证另行验证。
+
+## T03a 修复
+
+修复了探针在屏蔽继承 MCP 时退出、报告只显示 `Owned app-server exited` 的问题。本次验证使用 Windows 上的脚本化 Node app-server。
+
+- **MCP 覆盖与复核。** 对匹配 `^[A-Za-z0-9_-]+$` 的名称直接生成裸键，例如 `-c mcp_servers.unreal-mcp.enabled=false`。发现含点、空格等无法安全拼入点路径的名称时，`inventory` 失败，observation 写明具体名称，后续检查保持 `not_tested`。对于配置中发现的用户级 MCP，只有复核时 `config/read` 明确返回 `enabled: false` 才认定已屏蔽，即使它仍出现在 `mcpServerStatus/list` 中。额外的活动服务器和 radar 网关工具清单仍按线程复核。
+- **退出诊断。** 客户端持续排空 stderr，用环形缓冲保留末尾 4 KiB。进程异常退出后，握手错误和探针对应阶段的 observation 都可携带脱敏诊断。输出前会遮盖 token、key 赋值、Bearer 凭据及 `sk-` 密钥，并用 `~` 替换用户主目录。缓冲区开头被截断的行会丢弃，以免暴露失去字段名的凭据片段。原有连续写入 16 MiB stderr 的背压测试通过。
+
+| 验收命令 | Windows 实际结果 |
+| --- | --- |
+| `npm test`（Node 24.14.1，npm 11.11.0） | 退出 0。8 个测试文件，88 项通过，0 失败，0 跳过。包含原有 78 项和新增 10 项。 |
+| `npm run typecheck`、`npm run build`、`npm run lint`、`npm run format:check` | 四条命令分别执行，均退出 0。 |
+| `.\node_modules\.t01-verification-cache\node.exe node_modules/vitest/vitest.mjs run`（Node 22.0.0） | 退出 0。同一组 8 个测试文件，88 项通过，0 失败，0 跳过。 |
+
+新增用例验证了带连字符和下划线的精确参数、两类非法名称、已禁用但仍列出的 MCP，以及复核时缺少明确禁用值的情况。stderr 测试覆盖跨块写入和缓冲回绕，并在握手错误、启动失败的 `inventory` observation、运行中崩溃的 `turn` observation 中核对末行诊断及脱敏结果。
+
+**待实测。** `skills.config=[{path=...,enabled=false}]` 已有单元测试核对完整参数，覆盖多路径、中文、空格、反斜线和引号。真实 Codex CLI 0.169.1 能否按该参数禁用 skill，仍待用 `skills/list` 确认。任务文件中的裸 MCP 键及 `features.apps=false` 结论来自审查者先前的实测。本次未启动真实 Codex，修复后的完整 `probe`、`smoke:codex` 及真实环境的能力判定仍待复测。

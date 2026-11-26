@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { homedir } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Scheduler, WorkspaceWriter } from '@radar/core';
 import { defaultConfig } from '@radar/mock-api';
@@ -26,6 +27,14 @@ import {
   type Command,
 } from '@radar/codex-backend';
 import { binding } from '../../gateway/test/support.js';
+import {
+  enforce,
+  inheritedOverrides,
+  restrictions,
+  summarize,
+  type Inventory,
+} from '../src/policy.js';
+import { StderrTail } from '../src/stderr.js';
 const fake = resolve('packages/codex-backend/test/fake.mjs');
 const cmd = (scenario: string): Command => ({
   file: process.execPath,
@@ -231,6 +240,117 @@ it('blocks inherited MCP in a replacement process and verifies the effective thr
   } finally {
     await b.dispose(a);
   }
+});
+it('uses bare CLI keys for configured and status-only MCP names', () => {
+  expect(
+    inheritedOverrides({
+      config: { mcp_servers: { 'unreal-mcp': {} } },
+      servers: [{ name: 'cua_repl' }],
+      hooks: [],
+      skills: [],
+      profiles: [],
+    }),
+  ).toEqual([
+    '-c',
+    'mcp_servers.unreal-mcp.enabled=false',
+    '-c',
+    'mcp_servers.cua_repl.enabled=false',
+  ]);
+});
+it('reports disabled configured MCPs even when listed by the thread', async () => {
+  const report = await runCapabilityProbe(root, cmd('inherit'));
+  expect(report.checks.find((c) => c.name === 'inventory')?.result).toBe('pass');
+  expect(report.checks.find((c) => c.name === 'turn')?.result).toBe('pass');
+  for (const name of ['unreal-mcp', 'cua_repl'])
+    expect(report.inherited).toContainEqual({ name: 'mcp/' + name, blocked: true });
+});
+it('requires explicit enabled=false for previously configured MCPs absent from status', () => {
+  const before: Inventory = {
+    config: { mcp_servers: { inherited: {} } },
+    servers: [],
+    hooks: [],
+    skills: [],
+    profiles: [],
+  };
+  for (const mcp_servers of [{}, { inherited: { enabled: true } }]) {
+    const after = {
+      ...before,
+      config: {
+        mcp_servers,
+        model: profile.model,
+        model_reasoning_effort: profile.reasoning,
+        sandbox_mode: 'read-only',
+        approval_policy: 'never',
+        web_search: 'live',
+      },
+    };
+    expect(summarize(before, after).inherited).toContainEqual({
+      name: 'mcp/inherited',
+      blocked: false,
+    });
+    expect(() => enforce(before, after, 'surfer', profile.model, profile.reasoning)).toThrow(
+      'Inherited MCP isolation unconfirmed: mcp/inherited',
+    );
+  }
+});
+it.each(['with.dot', 'with space'])(
+  'fails inventory before starting a turn for MCP %s',
+  async (name) => {
+    const report = await runCapabilityProbe(root, cmd('unsafe:' + name));
+    expect(report.checks.find((c) => c.name === 'inventory')).toMatchObject({
+      result: 'fail',
+      observation: 'inventory / Cannot safely disable inherited MCP ' + JSON.stringify(name),
+    });
+    expect(report.checks.slice(2).every((c) => c.result === 'not_tested')).toBe(true);
+  },
+);
+it('passes the skills inline table array as one CLI override', () => {
+  const args = restrictions('surfer', profile.model, profile.reasoning, [
+    'C:\\技能 A',
+    '/with"quote',
+  ]);
+  expect(args.slice(-2)).toEqual([
+    '-c',
+    'skills.config=[{path="C:\\\\技能 A",enabled=false},{path="/with\\"quote",enabled=false}]',
+  ]);
+  expect(args).toContain('features.apps=false');
+});
+function expectDiagnostic(message: string) {
+  expect(message).toContain('stderr:');
+  expect(message).toContain('invalid transport at ~/config');
+  expect(message).toMatch(/final diagnostic$/);
+  expect(message).not.toContain(homedir());
+  expect(message).not.toMatch(
+    /discarded-prefix|fragment|bearer-secret|key-secret|token-secret|sk-proj/,
+  );
+  expect(message.length).toBeLessThanOrEqual(4096);
+}
+it('drops a clipped credential and redacts values split across ring writes', () => {
+  const tail = new StderrTail();
+  tail.write(Buffer.from('TOKEN=' + 'private'.repeat(470)));
+  tail.write(Buffer.from('private'.repeat(450) + '\n'));
+  tail.write(Buffer.from('{"api_'));
+  tail.write(Buffer.from('key":"secret value"}\nAuthorization: Bear'));
+  tail.write(Buffer.from('er secret\ninvalid transport'));
+  expect(tail.diagnostic()).toBe(
+    '{"api_key":[REDACTED]}\nAuthorization: Bearer [REDACTED]\ninvalid transport',
+  );
+});
+it('rejects the handshake with the redacted stderr tail', async () => {
+  const failure = await backend('startup-stderr')
+    .start(binding, profile)
+    .catch((error: Error) => error);
+  expect(failure).toMatchObject({ kind: 'crash' });
+  expectDiagnostic((failure as Error).message);
+});
+it.each([
+  ['startup-stderr', 'inventory'],
+  ['turn-stderr', 'turn'],
+])('records the diagnostic for %s in the failed probe check', async (scenario, phase) => {
+  const report = await runCapabilityProbe(root, cmd(scenario!));
+  const check = report.checks.find((c) => c.name === phase);
+  expect(check?.result).toBe('fail');
+  expectDiagnostic(check!.observation!);
 });
 const certifiedFixture: CapabilityReport = {
   cli_version: 'fixture',
