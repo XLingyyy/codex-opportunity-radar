@@ -128,7 +128,7 @@ export class AppServerClient {
     this.pending.delete(msg.id);
     clearTimeout(p.timer);
     if (result) p.resolve(result);
-    else p.reject(classify(msg.error));
+    else p.reject(classify(p.method, msg.error));
   }
   request(method: Method, params: Wire): Promise<Wire> {
     if (this.fault) return Promise.reject(this.fault);

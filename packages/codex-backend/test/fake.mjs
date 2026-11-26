@@ -320,6 +320,21 @@ async function handle(message) {
       });
       break;
     case 'hooks/list':
+      if ('threadId' in params && 'cwds' in params) {
+        write({ id, error: { code: -32600, message: 'specify either threadId or cwds' } });
+        break;
+      }
+      if (scenario === 'hooks-error' && params.threadId) {
+        const message =
+          'Cannot list hooks in ' +
+          homedir() +
+          '/config: TOKEN="synthetic secret" ' +
+          'Bearer synthetic-bearer sk-synthetic-key ' +
+          'x'.repeat(320) +
+          'end of message';
+        write({ id, error: { code: -32600, message } });
+        break;
+      }
       reply({ data: [{ cwd, hooks: [], errors: [], warnings: [] }] });
       break;
     case 'skills/list':

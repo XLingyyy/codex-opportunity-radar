@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { Ajv, type AnySchemaObject, type ValidateFunction } from 'ajv';
+import { redactDiagnostic } from './stderr.js';
 
 // Values enter this module as unknown. Only the pinned validator grants access to wire fields.
 // The generated TS files use extensionless imports and are deliberately outside the NodeNext build.
@@ -38,7 +39,7 @@ export class BackendError extends Error {
     super(message);
   }
 }
-export function classify(error: Wire): BackendError {
+export function classify(method: string, error: Wire): BackendError {
   const info = error.codexErrorInfo ?? error.data?.codexErrorInfo;
   const code =
     typeof info === 'object' && info ? (Object.values(info)[0] as Wire | undefined) : undefined;
@@ -52,7 +53,9 @@ export function classify(error: Wire): BackendError {
         : [-32601, -32602, -32600].includes(status)
           ? 'protocol'
           : 'backend';
-  return new BackendError(kind, 'Codex returned ' + kind);
+  const detail =
+    typeof error.message === 'string' ? redactDiagnostic(error.message).slice(0, 300) : '';
+  return new BackendError(kind, method + ' returned ' + kind + (detail ? ': ' + detail : ''));
 }
 const compiled = new Map<string, ValidateFunction>();
 function validate(key: string, build: () => AnySchemaObject, value: unknown) {

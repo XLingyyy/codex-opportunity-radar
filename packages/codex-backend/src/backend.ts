@@ -276,9 +276,11 @@ export class AppServerBackend implements CodexBackend {
           case 'interrupted':
             s.emit('TurnInterrupted');
             break;
-          case 'failed':
-            s.emit('TurnFailed', { kind: classify(p.turn.error ?? {}).kind });
+          case 'failed': {
+            const error = classify(method, p.turn.error ?? {});
+            s.emit('TurnFailed', { kind: error.kind, detail: error.message });
             break;
+          }
           default:
             throw new BackendError('protocol', 'Invalid terminal turn status');
         }
@@ -286,7 +288,8 @@ export class AppServerBackend implements CodexBackend {
       }
       case 'error':
         if (!p.willRetry) {
-          s.emit('TurnFailed', { kind: classify(p.error).kind });
+          const error = classify(method, p.error);
+          s.emit('TurnFailed', { kind: error.kind, detail: error.message });
           void s.client.stop().catch(() => {});
         }
         break;

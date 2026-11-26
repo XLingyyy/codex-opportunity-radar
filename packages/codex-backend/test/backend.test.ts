@@ -18,6 +18,7 @@ import { defaultConfig } from '@radar/mock-api';
 import type { CapabilityReport, Envelope, BackendAttempt } from '@radar/contracts';
 import {
   AppServerBackend,
+  AppServerClient,
   CodexWorkerLauncher,
   command,
   alive,
@@ -30,6 +31,7 @@ import { binding } from '../../gateway/test/support.js';
 import {
   enforce,
   inheritedOverrides,
+  inventory,
   restrictions,
   summarize,
   type Inventory,
@@ -240,6 +242,41 @@ it('blocks inherited MCP in a replacement process and verifies the effective thr
   } finally {
     await b.dispose(a);
   }
+});
+it('selects one hooks/list scope and reports the server error for conflicting scopes', async () => {
+  const client = new AppServerClient(
+    cmd('normal'),
+    root,
+    ['--no-use-shared-service'],
+    () => {},
+    () => {},
+  );
+  try {
+    await client.initialize();
+    const request = vi.spyOn(client, 'request');
+    const threadId = 'fixture-thread';
+    await inventory(client, root);
+    await inventory(client, root, threadId);
+    expect(request.mock.calls.filter(([method]) => method === 'hooks/list')).toStrictEqual([
+      ['hooks/list', { cwds: [root] }],
+      ['hooks/list', { threadId }],
+    ]);
+    await expect(client.request('hooks/list', { threadId, cwds: [root] })).rejects.toMatchObject({
+      kind: 'protocol',
+      message: 'hooks/list returned protocol: specify either threadId or cwds',
+    });
+  } finally {
+    await client.stop();
+  }
+});
+it('records the bounded, redacted thread hooks error in the inventory observation', async () => {
+  const report = await runCapabilityProbe(root, cmd('hooks-error'));
+  const detail = 'Cannot list hooks in ~/config: TOKEN=[REDACTED] Bearer [REDACTED] [REDACTED] ';
+  expect(report.checks.find((c) => c.name === 'inventory')).toMatchObject({
+    result: 'fail',
+    observation: 'inventory / hooks/list returned protocol: ' + detail.padEnd(300, 'x'),
+  });
+  expect(report.checks.find((c) => c.name === 'turn')?.result).toBe('not_tested');
 });
 it('uses bare CLI keys for configured and status-only MCP names', () => {
   expect(

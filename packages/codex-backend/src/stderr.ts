@@ -27,23 +27,25 @@ export class StderrTail {
       const newline = ordered.indexOf(10);
       complete = ordered.subarray(newline === -1 ? ordered.length : newline + 1);
     }
-    const home = homedir()
-      .split(/[\\/]/)
-      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    const homePath = new RegExp(
-      home.join(process.platform === 'win32' ? '[\\\\/]+' : '/'),
-      process.platform === 'win32' ? 'gi' : 'g',
-    );
-    return complete
-      .toString('utf8')
-      .replace(homePath, '~')
-      .replace(/\bBearer\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+)/gi, 'Bearer [REDACTED]')
-      .replace(
-        /(["']?\b[\w-]*(?:token|key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)/gi,
-        '$1[REDACTED]',
-      )
-      .replace(/\bsk-[\w-]+/gi, '[REDACTED]')
-      .trim()
-      .slice(-4000);
+    return redactDiagnostic(complete.toString('utf8')).slice(-4000);
   }
+}
+
+export function redactDiagnostic(message: string) {
+  const home = homedir()
+    .split(/[\\/]/)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const homePath = new RegExp(
+    home.join(process.platform === 'win32' ? '[\\\\/]+' : '/'),
+    process.platform === 'win32' ? 'gi' : 'g',
+  );
+  return message
+    .replace(homePath, '~')
+    .replace(/\bBearer\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;]+)/gi, 'Bearer [REDACTED]')
+    .replace(
+      /(["']?\b[\w-]*(?:token|key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)/gi,
+      '$1[REDACTED]',
+    )
+    .replace(/\bsk-[\w-]+/gi, '[REDACTED]')
+    .trim();
 }

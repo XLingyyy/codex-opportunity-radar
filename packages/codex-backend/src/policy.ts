@@ -67,7 +67,7 @@ export async function inventory(
   const [config, servers, hooks, skills, profiles] = await Promise.all([
     client.request('config/read', { cwd, includeLayers: false }),
     pages(client, 'mcpServerStatus/list', { threadId, detail: 'full' }),
-    client.request('hooks/list', { cwds: [cwd], threadId }),
+    client.request('hooks/list', threadId === undefined ? { cwds: [cwd] } : { threadId }),
     client.request('skills/list', { cwds: [cwd] }),
     pages(client, 'permissionProfile/list', { cwd }),
   ]);

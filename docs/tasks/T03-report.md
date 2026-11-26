@@ -113,4 +113,22 @@ npm run smoke:codex -- --workspace "$smokeDir"
 
 新增用例验证了带连字符和下划线的精确参数、两类非法名称、已禁用但仍列出的 MCP，以及复核时缺少明确禁用值的情况。stderr 测试覆盖跨块写入和缓冲回绕，并在握手错误、启动失败的 `inventory` observation、运行中崩溃的 `turn` observation 中核对末行诊断及脱敏结果。
 
-**待实测。** `skills.config=[{path=...,enabled=false}]` 已有单元测试核对完整参数，覆盖多路径、中文、空格、反斜线和引号。真实 Codex CLI 0.169.1 能否按该参数禁用 skill，仍待用 `skills/list` 确认。任务文件中的裸 MCP 键及 `features.apps=false` 结论来自审查者先前的实测。本次未启动真实 Codex，修复后的完整 `probe`、`smoke:codex` 及真实环境的能力判定仍待复测。
+**已实测。** 审查者在 Windows 11 的真实 Codex CLI 0.169.1 上应用 `skills.config=[{path=...,enabled=false}]` 后，用 `skills/list` 确认原先启用的 27 个 skill 全部返回 `enabled: false`。仓库内的单元测试另行核对了多路径、中文、空格、反斜线和引号的参数格式。裸 MCP 键及 `features.apps=false` 的结论也来自审查者先前的实测。
+
+## T03b 修复
+
+修正了 `inventory()` 对 `hooks/list` 的调用。启动线程前只发送 `{ cwds: [cwd] }`，拿到 thread ID 后只发送 `{ threadId }`。两者同时出现时，假 app-server 现在会返回审查者在真实 CLI 上观察到的错误码 `-32600` 和消息 `specify either threadId or cwds`。
+
+对照 0.169.1 的固定协议绑定逐项核对了其余清单请求。`skills/list` 使用 `cwds`。`mcpServerStatus/list` 支持 `threadId`、`detail` 和分页游标。`permissionProfile/list` 支持 `cwd` 和分页游标。`config/read` 的 `cwd` 与 `includeLayers` 可以同时使用。这些调用均符合各自的参数定义。
+
+客户端按响应 ID 找到出错的请求方法，沿用原有 `kind` 分类。写入 `BackendError` 和探针 observation 前，服务端消息先按 T03a 的规则遮盖凭据和主目录，再保留前 300 个字符。例如，两种参数同时出现时，清单阶段的诊断为 `inventory / hooks/list returned protocol: specify either threadId or cwds`。
+
+新增两项回归测试。第一项核对两种清单调用的实际参数和成功响应，再直接向假服务端发送冲突参数，断言错误分类、方法名和服务端消息。第二项在线程级 `hooks/list` 注入带合成凭据和主目录的长错误，核对 `inventory` observation 的完整脱敏与截断结果，以及后续 `turn` 的 `not_tested` 状态。
+
+| 验收命令 | Windows 实际结果 |
+| --- | --- |
+| `npm test`（Node 24.14.1，npm 11.11.0） | 退出 0。8 个测试文件，原有 88 项及新增 2 项全部通过，0 失败，0 跳过。 |
+| `npm run typecheck`、`npm run build`、`npm run lint`、`npm run format:check` | 四条根命令均退出 0。 |
+| `.\node_modules\.t01-verification-cache\node.exe node_modules/vitest/vitest.mjs run`（Node 22.0.0） | 退出 0。同一组 8 个测试文件，90 项通过，0 失败，0 跳过。 |
+
+本次验证使用仓库内的假 app-server。修复后的完整 `probe` 和 `smoke:codex` 在真实 CLI 上的结果仍待审查者复测。
