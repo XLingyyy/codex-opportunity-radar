@@ -81,3 +81,29 @@ Windows 的五项沙箱检查现在只向 `command/exec` 发送 `command`、`cwd
 | `.\node_modules\.t01-verification-cache\node.exe node_modules/vitest/vitest.mjs run`（Node 22.0.0） | 退出 0，8 个文件，112 项通过，0 失败、0 跳过 |
 
 本次验收使用仓库内的假 app-server。Windows 11 / CLI 0.169.1 的真实沙箱结果仍待审查者按上文的 probe 命令复测。
+
+## T04b
+
+审查者用正确的 Windows 路径重测后，确认 CLI 0.169.1 的工具最小化生效，但只读沙箱仍可读取工作区的私人文件。上文 T04 的能力开关和复测预期以本节为准。[Windows 沙箱实测记录第 4 节及 F13–F15](../research/2026-11-26-windows-sandbox-findings.md) · [兼容矩阵](../compatibility.md)
+
+| 能力 | 必须为 `pass` 的分项 |
+| --- | --- |
+| `analysis` | `schema`、`inventory`、`turn`、`tool_surface`、`submit` |
+| `research` | 分析所需的五项，加 `search` |
+| `independent_review` | 分析所需的五项，加 `review_scope` |
+
+`write`、`snapshot`、`private`、`network`、`temp_exposure` 各自保留观测结果。报告的 `defense_in_depth` 在任一项为 `fail` 或已读到临时目录 canary（`temp_exposure=partial`）时取 `weak`，五项全为 `pass` 时取 `effective`，其余取 `unknown`。旧报告可省略此字段。按任务记录的主控制实测结果，三个开关均应开启；`private=fail` 使纵深防御为 `weak`。桌面端在写入、私人文件读取和命令网络三项名称后标明“（纵深防御）”。
+
+**写入判定。** 对 F15 的 RPC 错误，先从原始错误识别 `sandbox denied`，再核对命令 stderr 中的 `EPERM`、`EACCES`、`Access is denied` 或“拒绝访问”。探针独立检查目标路径，仅在目标不存在时记 `pass`；发现目标则记 `fail`。其他 RPC 错误保留 `not_tested` 和诊断，其他探针继续执行。
+
+**事件白名单。** 五个角色均允许 `userMessage`、`agentMessage`、`reasoning`、`plan`，以及 `radar` 的 `read_evidence`、`report_gap`、`request_finish`、`submit_evidence`。只有冲浪员和落地员允许 `webSearch`。后端检查单条事件以及 turn 和 thread 携带的条目，再按固定协议校验字段。未知类型、未列出的已知类型和越权工具调用均触发 `policy_violation`，立即终止进程树。调度器记录违规且跳过重试，角色在后续探针通过对应条件后恢复。`tool_surface` 复用同一守卫，违规时三个开关均关闭。
+
+**测试调整。** 原有探针用例按新规则核对开关，调度器和控制器故障恢复测试的合成报告补入 `turn`。首轮全量测试为 124 项通过、1 项失败，失败用例仍要求工作区位于临时目录、`private=not_tested` 时关闭三个开关。更新该断言后，仍校验了跳过原因和目录清理。新增用例覆盖 RPC 拒绝与目标文件状态、五个角色的白名单、未知条目出现在通知及 RPC 响应、越权 MCP、分析角色搜索，以及违规后的停用和重试次数。
+
+| 仓库根目录命令 | 本次 Windows 自动验收结果 |
+| --- | --- |
+| `npm test`（Node 24.14.1，npm 11.11.0） | 退出 0，8 个文件、126 项通过，0 失败、0 跳过 |
+| `npm run build`、`npm run typecheck`、`npm run lint`、`npm run format:check`、`npm run typecheck:renderer` | 五条命令各自退出 0 |
+| `.\node_modules\.t01-verification-cache\node.exe node_modules/vitest/vitest.mjs run`（Node 22.0.0） | 退出 0，8 个文件、126 项通过，0 失败、0 跳过 |
+
+本次验收使用仓库内的假 app-server、合成 canary 和缓存的 Node 22。真实 Windows 沙箱的观察来自审查者已有的实测记录。本次未启动真实 Codex，未执行 Git 提交或推送。

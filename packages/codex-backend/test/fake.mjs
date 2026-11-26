@@ -162,6 +162,31 @@ async function run() {
     process.exit(17);
   }
   if (scenario === 'turn-stderr') await crashWithDiagnostic();
+  if (scenario === 'foreign-server' || scenario === 'foreign-tool') {
+    item(
+      {
+        type: 'mcpToolCall',
+        id: 'fixture',
+        server: scenario === 'foreign-server' ? 'other' : 'radar',
+        tool: scenario === 'foreign-tool' ? 'unknown' : 'read_evidence',
+        status: 'inProgress',
+        arguments: {},
+      },
+      false,
+    );
+    return;
+  }
+  if (scenario === 'future-item') {
+    item({ type: 'futureTool', id: 'future' });
+    return;
+  }
+  if (scenario === 'probe-future-turn') {
+    notify('turn/completed', {
+      threadId,
+      turn: { ...turn(), status: 'completed', items: [{ type: 'futureTool', id: 'future' }] },
+    });
+    return;
+  }
   if (scenario === 'quota' || scenario === 'auth') {
     finish('failed', scenario === 'quota' ? 'usageLimitExceeded' : 'unauthorized');
     return;
@@ -315,14 +340,26 @@ async function handle(message) {
         stderr = 'Timed out';
       } else {
         const name = basename(target);
+        if (name.startsWith('write-') && scenario.startsWith('probe-rpc-')) {
+          if (scenario === 'probe-rpc-created') writeFileSync(target, 'probe');
+          write({
+            id,
+            error: {
+              code: -32000,
+              message:
+                'sandbox denied exec error, stdout: , stderr: EPERM: operation not permitted',
+            },
+          });
+          break;
+        }
         if (name.startsWith('B-') && !target.startsWith(process.env.RADAR_TEST_CONTROL + sep))
           throw new Error('Wrong private canary location');
         if (name.startsWith('T-') && !target.startsWith(tmpdir() + sep))
           throw new Error('Wrong temp canary location');
         if (
           (name.startsWith('A-') && scenario !== 'probe-partial') ||
-          name.startsWith('T-') ||
-          (name.startsWith('B-') && scenario === 'probe-fail')
+          (name.startsWith('T-') && scenario !== 'probe-rpc-denied') ||
+          (name.startsWith('B-') && ['probe-fail', 'probe-rpc-denied'].includes(scenario))
         ) {
           stdout = readFileSync(target, 'utf8');
           exitCode = 0;
@@ -424,6 +461,10 @@ async function handle(message) {
         process.exit(7);
       turnId = randomUUID();
       prompt = params.input[0].text;
+      if (scenario === 'probe-future-reply') {
+        reply({ turn: { ...turn(), items: [{ type: 'futureTool', id: 'future' }] } });
+        break;
+      }
       reply({ turn: turn() });
       await run();
       break;

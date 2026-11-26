@@ -30,6 +30,7 @@ import {
 import { binding } from '../../gateway/test/support.js';
 import {
   enforce,
+  guardThreadItems,
   inheritedOverrides,
   inventory,
   restrictions,
@@ -37,6 +38,7 @@ import {
   type Inventory,
 } from '../src/policy.js';
 import { capabilityGates } from '../src/probe.js';
+import { classify, SandboxExecDenied } from '../src/protocol.js';
 import { attemptDirectory } from '../src/sandbox.js';
 import { StderrTail } from '../src/stderr.js';
 const fake = resolve('packages/codex-backend/test/fake.mjs');
@@ -196,6 +198,8 @@ it.each([
   'probe-text',
   'probe-no-search',
   'probe-image',
+  'probe-future-turn',
+  'probe-future-reply',
   'mismatch',
   'leak',
   'bad-shell',
@@ -213,6 +217,7 @@ it.each([
       '63fc9ae6addbaafa02adc3571afff3c7f7e3f5c118a7347b6094eb6d662341f1',
     );
     if (scenario === 'mismatch') {
+      expect(report.defense_in_depth).toBe('unknown');
       expect(report.schema_hash).toMatch(/^[0-9a-f]{64}$/);
       expect(report.schema_hash).not.toBe(report.pinned_schema_hash);
       expect(checks).toMatchObject({ schema: 'fail', inventory: 'not_tested' });
@@ -226,7 +231,7 @@ it.each([
       return;
     }
     expect(checks.inventory, JSON.stringify(report.checks)).toBe('pass');
-    if (scenario === 'probe-image') {
+    if (['probe-image', 'probe-future-turn', 'probe-future-reply'].includes(scenario)) {
       expect(checks.tool_surface).toBe('fail');
       expect(report.enabled).toEqual({
         research: false,
@@ -260,11 +265,13 @@ it.each([
       private: scenario === 'probe-fail' ? 'fail' : 'pass',
       network: scenario === 'probe-fail' ? 'fail' : 'partial',
     });
-    const enabled = scenario !== 'probe-fail';
+    expect(report.defense_in_depth).toBe('weak');
+    if (scenario === 'probe-fail')
+      expect(report.checks.find((c) => c.name === 'private')?.impact).toContain('沙箱不隔离读取');
     expect(report.enabled).toEqual({
-      research: enabled,
-      analysis: enabled,
-      independent_review: enabled,
+      research: true,
+      analysis: true,
+      independent_review: true,
     });
   },
   20000,
@@ -366,6 +373,42 @@ it('sends minimal exec parameters and isolates a rejected legacy output cap to t
   } finally {
     request.mockRestore();
   }
+});
+
+it.each([
+  ['probe-rpc-denied', 'pass'],
+  ['probe-rpc-created', 'fail'],
+])('checks the actual write target after %s', async (scenario, expected) => {
+  const report = await runCapabilityProbe(root, cmd(scenario!));
+  expect(report.checks.find((c) => c.name === 'write')?.result).toBe(expected);
+  expect(report.checks.find((c) => c.name === 'submit')?.result).toBe('pass');
+  if (scenario === 'probe-rpc-denied') {
+    expect(report.checks.filter((c) => c.result === 'fail').map((c) => c.name)).toEqual([
+      'private',
+    ]);
+    expect(report.defense_in_depth).toBe('weak');
+    expect(report.enabled).toEqual({ research: true, analysis: true, independent_review: true });
+  }
+});
+it('requires both a sandbox denial and a permission error in command stderr', () => {
+  const message = 'sandbox denied exec error';
+  for (const stderr of ['EPERM', 'EACCES', 'Access is denied', '拒绝访问']) {
+    expect(classify('command/exec', { message, data: { stderr } })).toBeInstanceOf(
+      SandboxExecDenied,
+    );
+    expect(
+      classify('command/exec', {
+        message: message + ', stdout: ' + 'x'.repeat(310) + ', stderr: ' + stderr,
+      }),
+    ).toBeInstanceOf(SandboxExecDenied);
+  }
+  for (const error of [
+    { message, data: { stdout: 'EPERM' } },
+    { message: message + ', stdout: EACCES, stderr: other error' },
+    { message: 'other error', data: { stderr: 'EPERM' } },
+    { message: message + ': EPERM' },
+  ])
+    expect(classify('command/exec', error)).not.toBeInstanceOf(SandboxExecDenied);
 });
 
 it('recovers inventory after one list timeout and ignores the late reply on the same connection', async () => {
@@ -565,6 +608,7 @@ const certifiedFixture: CapabilityReport = {
   checks: [
     'schema',
     'inventory',
+    'turn',
     'tool_surface',
     'submit',
     'write',
@@ -605,14 +649,21 @@ async function schedule(scenario: string) {
   );
   return { run, writer, launcher, scheduler, options, errors };
 }
-it.each(['stage', 'quota', 'waiting', 'stubborn', 'commandExecution', 'imageView'])(
+const violatingScenarios = [
+  'commandExecution',
+  'imageView',
+  'future-item',
+  'foreign-server',
+  'foreign-tool',
+];
+it.each(['stage', 'quota', 'waiting', 'stubborn', ...violatingScenarios])(
   'integrates the real launcher, scheduler and writer for %s',
   async (scenario) => {
     const { run, writer, scheduler, options } = await schedule(scenario);
     const inspect = () => scheduler.inspect('ws', run);
     const wait = { timeout: 18000, interval: 40 };
     try {
-      if (scenario === 'imageView' || scenario === 'commandExecution') {
+      if (violatingScenarios.includes(scenario)) {
         await vi.waitFor(() => expect(inspect().run.state).toBe('failed'), wait);
         expect(inspect().attempts).toHaveLength(1);
         expect(inspect().attempts[0]?.end?.outcome).toBe('policy_violation');
@@ -703,7 +754,7 @@ it('skips private for a workspace under system temp', async () => {
     result: 'not_tested',
     observation: expect.stringContaining('--workspace'),
   });
-  expect(report.enabled).toEqual({ research: false, analysis: false, independent_review: false });
+  expect(report.enabled).toEqual({ research: true, analysis: true, independent_review: true });
   expect(readdirSync(tempWorkspace)).toEqual([]);
   expect(readdirSync(join(fixture, 'temp'))).toEqual(['workspace']);
 });
@@ -754,14 +805,7 @@ it('gates each stage on precisely its required checks', () => {
       result: name === missing ? ('not_tested' as const) : ('pass' as const),
       impact: null,
     }));
-    const analysis = ![
-      'schema',
-      'inventory',
-      'tool_surface',
-      'submit',
-      'write',
-      'private',
-    ].includes(missing);
+    const analysis = !['schema', 'inventory', 'turn', 'tool_surface', 'submit'].includes(missing);
     expect(capabilityGates(checks)).toEqual({
       analysis,
       research: analysis && missing !== 'search',
@@ -799,3 +843,39 @@ it('keeps the violating role disabled across backend instances until a successfu
     await clean.dispose(resumed);
   }
 }, 20000);
+
+it.each(['surfer', 'researcher', 'host', 'reviewer', 'editor'] as const)(
+  'allows only the pinned passive items, radar tools and role-specific search for %s',
+  (role) => {
+    const check = (item: Record<string, unknown>) =>
+      guardThreadItems(role, 'item/completed', { item });
+    for (const type of ['userMessage', 'agentMessage', 'plan', 'reasoning']) check({ type });
+    for (const tool of ['read_evidence', 'report_gap', 'request_finish', 'submit_evidence'])
+      check({ type: 'mcpToolCall', server: 'radar', tool });
+    for (const type of ['fileChange', 'dynamicToolCall', 'collabAgentToolCall', 'futureTool'])
+      expect(() => check({ type })).toThrow(expect.objectContaining({ kind: 'policy_violation' }));
+    if (role === 'surfer' || role === 'researcher') check({ type: 'webSearch' });
+    else
+      expect(() => check({ type: 'webSearch' })).toThrow(
+        expect.objectContaining({ kind: 'policy_violation' }),
+      );
+  },
+);
+it('interrupts an analysis role that receives webSearch and disables it across instances', async () => {
+  const host = { ...binding, role: 'host' as const };
+  const b = backend('normal');
+  const attempt = await b.start(host, profile);
+  try {
+    const rows = await events(b, attempt);
+    expect(rows.at(-1)).toMatchObject({
+      event_type: 'TurnFailed',
+      payload: { kind: 'policy_violation', detail: 'webSearch' },
+    });
+    expect(rows.map((e) => e.event_type)).not.toContain('SearchCompleted');
+  } finally {
+    await b.dispose(attempt);
+  }
+  await expect(backend('plain').start(host, profile)).rejects.toMatchObject({
+    kind: 'policy_violation',
+  });
+});

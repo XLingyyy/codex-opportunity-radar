@@ -7,9 +7,11 @@ const launcher = new CodexWorkerLauncher({
   endpoint: () => 'synthetic',
   report: {
     enabled: { research: true },
-    checks: ['schema', 'inventory', 'tool_surface', 'submit', 'write', 'private', 'search'].map(
-      (name) => ({ name, result: 'pass', impact: null }),
-    ),
+    checks: ['schema', 'inventory', 'turn', 'tool_surface', 'submit', 'search'].map((name) => ({
+      name,
+      result: 'pass',
+      impact: null,
+    })),
   },
   settle: () => {},
 });

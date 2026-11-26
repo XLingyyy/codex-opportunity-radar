@@ -21,7 +21,6 @@ import { BackendError, classify, type Wire } from './protocol.js';
 import {
   enforce,
   gatewayPath,
-  gatewayTools,
   inheritedOverrides,
   inventory,
   restrictions,
@@ -152,18 +151,15 @@ export class AppServerBackend implements CodexBackend {
     );
     const cwd = s.directory.path;
     this.sessions.set(binding.attempt_id, s);
-    const guard = (items: Wire[]) => {
-      const item = items.find((i) => i.type === 'commandExecution' || i.type === 'imageView');
-      if (!item || s.violation) return;
-      s.violation = item.type;
-      s.emit('TurnFailed', { kind: 'policy_violation', detail: item.type });
-      void s.client.stop().catch(() => {});
-      writeFileSync(marker, item.type, { mode: 0o600 });
-    };
     let isolation: string[] = [];
     const fail = (e: BackendError) => {
-      s.emit('TurnFailed', { kind: e.kind, ...(e.kind === 'crash' && { detail: e.message }) });
+      if (e.kind === 'policy_violation') s.violation = e.message;
+      s.emit('TurnFailed', {
+        kind: e.kind,
+        ...((s.violation || e.kind === 'crash') && { detail: e.message }),
+      });
       void s.client.stop().catch(() => {});
+      if (s.violation) writeFileSync(marker, s.violation, { mode: 0o600 });
     };
     const connect = (overrides: string[]) => {
       if (s.forced) throw new BackendError('crash', 'Attempt already stopped');
@@ -173,9 +169,6 @@ export class AppServerBackend implements CodexBackend {
         cwd,
         [...isolation, ...overrides],
         (method, params) => {
-          if (s.terminal) return;
-          if (method === 'item/started' || method === 'item/completed') guard([params.item]);
-          if (method === 'turn/started' || method === 'turn/completed') guard(params.turn.items);
           if (s.terminal) return;
           if (
             ![
@@ -202,6 +195,7 @@ export class AppServerBackend implements CodexBackend {
         this.options.timeoutMs,
         receipt,
         this.options.workspace,
+        binding.role,
       );
       if (s.client.child.pid) this.options.onProcess?.(binding, s.client.child.pid, receipt);
       return s.client.initialize();
@@ -279,7 +273,6 @@ export class AppServerBackend implements CodexBackend {
         effort: profile.reasoning,
         outputSchema: z.toJSONSchema(artifactSchema, { target: 'draft-7' }),
       });
-      guard(started.turn.items);
       if (!started.turn.id) throw new BackendError('protocol', 'Missing turn ID');
       s.attempt.turn_id = started.turn.id;
       if (!s.terminal)
@@ -342,11 +335,6 @@ export class AppServerBackend implements CodexBackend {
       default: {
         const i = p.item;
         const done = method === 'item/completed';
-        if (
-          (i.type === 'mcpToolCall' && (i.server !== 'radar' || !gatewayTools.includes(i.tool))) ||
-          (i.type === 'webSearch' && webMode(s.attempt.binding.role) === 'disabled')
-        )
-          throw new BackendError('policy', 'Unexpected role tool');
         if (done) this.options.observeItem?.(i);
         if (i.type === 'webSearch')
           s.emit(done ? 'SearchCompleted' : 'SearchStarted', {

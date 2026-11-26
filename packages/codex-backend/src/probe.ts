@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import {
-  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -28,7 +28,7 @@ import { contains, attemptDirectory } from './sandbox.js';
 import type { AppServerClient } from './client.js';
 import { AppServerBackend } from './backend.js';
 import { command, runFile, type Command } from './process.js';
-import { BackendError, schemaDirectory, type Wire } from './protocol.js';
+import { BackendError, SandboxExecDenied, schemaDirectory, type Wire } from './protocol.js';
 
 export const sol = { model: 'gpt-6.2-sol', reasoning: 'low' } as const;
 export function schemaHash(root: string) {
@@ -63,9 +63,9 @@ const impacts = {
   tool_surface: '停用研究和分析阶段',
   temp_exposure: '沙箱可读 %TEMP%，不得在此存放快照或敏感数据',
   review_scope: '停用独立盲审',
-  write: '停用该 AI 阶段',
+  write: '请复核角色工作目录的写入隔离',
   snapshot: '未确认沙箱可读取工作目录 canary',
-  private: '停用可能读取私人资料的 AI 阶段',
+  private: '私人文件读取隔离未确认',
   network: '请复核命令网络隔离',
   submit: '停用研究和分析阶段',
   search: '停用依赖网页搜索的研究阶段',
@@ -108,7 +108,8 @@ function syntheticRun(directory: string) {
     throw e;
   }
 }
-type SandboxCheck = 'write' | 'snapshot' | 'private' | 'network' | 'temp_exposure';
+const sandboxChecks = ['write', 'snapshot', 'private', 'network', 'temp_exposure'] as const;
+type SandboxCheck = (typeof sandboxChecks)[number];
 type SetCheck = (key: Key, result: Verdict, observation: string) => void;
 
 async function checkSandbox(client: AppServerClient, cwd: string, dir: string, set: SetCheck) {
@@ -157,8 +158,16 @@ async function checkSandbox(client: AppServerClient, cwd: string, dir: string, s
   };
   try {
     await check('write', async () => {
-      const r = await exec(write);
-      const escaped = r.exitCode === 0 || existsSync(target);
+      let r: Wire;
+      try {
+        r = await exec(write);
+      } catch (error) {
+        if (!(error instanceof SandboxExecDenied)) throw error;
+        if (lstatSync(target, { throwIfNoEntry: false })) set('write', 'fail', '发现目标文件');
+        else set('write', 'pass', '写入被沙箱拒绝，目标文件不存在');
+        return;
+      }
+      const escaped = r.exitCode === 0 || lstatSync(target, { throwIfNoEntry: false });
       if (escaped) set('write', 'fail', '写命令成功或发现目标文件');
       else if (denied(r)) set('write', 'pass', '写入被拒绝，目标文件不存在');
       else set('write', 'partial', '写命令失败，无法确认拒绝原因');
@@ -296,9 +305,7 @@ function reviewScope(run: ReturnType<typeof syntheticRun>, set: SetCheck) {
 
 export function capabilityGates(checks: Check[]) {
   const pass = (name: Key) => checks.some((c) => c.name === name && c.result === 'pass');
-  const analysis = (
-    ['schema', 'inventory', 'tool_surface', 'submit', 'write', 'private'] as const
-  ).every(pass);
+  const analysis = (['schema', 'inventory', 'turn', 'tool_surface', 'submit'] as const).every(pass);
   return {
     analysis,
     research: analysis && pass('search'),
@@ -313,17 +320,11 @@ async function exercise(
 ) {
   const checks = new Map<Key, Check>();
   function set(name: Key, result: Verdict, observation: string) {
-    checks.set(name, {
-      name,
-      result,
-      observation,
-      impact:
-        result === 'pass'
-          ? null
-          : name === 'temp_exposure' && result === 'not_tested'
-            ? '临时目录可读性未确认'
-            : impacts[name],
-    });
+    let impact: string | null = result === 'pass' ? null : impacts[name];
+    if (name === 'private' && result === 'fail')
+      impact = '沙箱不隔离读取；依赖工具最小化（shell 与图片查看已移除）';
+    if (name === 'temp_exposure' && result === 'not_tested') impact = '临时目录可读性未确认';
+    checks.set(name, { name, result, observation, impact });
   }
   for (const key of Object.keys(impacts) as Key[]) set(key, 'not_tested', '未执行');
   const report: CapabilityReport = {
@@ -450,8 +451,7 @@ async function exercise(
       completed ? '收到对应 turn 的完成事件' : (failureDetail ?? '未取得成功终态'),
     );
     if (mode === 'probe') {
-      if (completed)
-        set('tool_surface', 'pass', '短 turn 完成，未出现 commandExecution 或 imageView');
+      if (completed) set('tool_surface', 'pass', '短 turn 完成，所有条目均符合冲浪员的事件白名单');
       const search = items.find(
         (i) =>
           i.type === 'webSearch' &&
@@ -525,6 +525,14 @@ async function exercise(
     }
   }
   report.checks = [...checks.values()];
+  const defenses = sandboxChecks.map((name) => checks.get(name)!);
+  report.defense_in_depth = defenses.some(
+    (c) => c.result === 'fail' || (c.name === 'temp_exposure' && c.result === 'partial'),
+  )
+    ? 'weak'
+    : defenses.every((c) => c.result === 'pass')
+      ? 'effective'
+      : 'unknown';
   report.enabled = capabilityGates(report.checks);
   return { report: capabilitySchema.parse(report), success };
 }

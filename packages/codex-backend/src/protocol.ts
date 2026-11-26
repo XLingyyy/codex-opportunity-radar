@@ -47,6 +47,7 @@ export class BackendError extends Error {
     super(message);
   }
 }
+export class SandboxExecDenied extends BackendError {}
 export function classify(method: string, error: Wire): BackendError {
   const info = error.codexErrorInfo ?? error.data?.codexErrorInfo;
   const code =
@@ -63,7 +64,19 @@ export function classify(method: string, error: Wire): BackendError {
           : 'backend';
   const detail =
     typeof error.message === 'string' ? redactDiagnostic(error.message).slice(0, 300) : '';
-  return new BackendError(kind, method + ' returned ' + kind + (detail ? ': ' + detail : ''));
+  const diagnostic = method + ' returned ' + kind + (detail ? ': ' + detail : '');
+  // Inspect the original stderr even when the permission code is beyond the diagnostic limit.
+  if (method === 'command/exec' && /\bsandbox denied\b/i.test(error.message)) {
+    const stderr =
+      error.data?.stderr ??
+      /\bstderr\s*:\s*([\s\S]*?)(?=\b(?:stdout|aggregated_output)\s*:|$)/i.exec(error.message)?.[1];
+    if (
+      typeof stderr === 'string' &&
+      /\b(?:EPERM|EACCES|Access is denied)\b|拒绝访问/i.test(stderr)
+    )
+      return new SandboxExecDenied(kind, diagnostic);
+  }
+  return new BackendError(kind, diagnostic);
 }
 const compiled = new Map<string, ValidateFunction>();
 function validate(key: string, build: () => AnySchemaObject, value: unknown) {

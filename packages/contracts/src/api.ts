@@ -117,6 +117,7 @@ export const capabilitySchema = z.strictObject({
   cli_path: z.string().optional(),
   platform: label.optional(),
   certification: z.enum(['uncertified', 'certified']).optional(),
+  defense_in_depth: z.enum(['effective', 'weak', 'unknown']).optional(),
   schema_hash: z.string().nullable().optional(),
   pinned_schema_hash: z.string().optional(),
   effective_config: z.record(z.string(), z.json()).optional(),

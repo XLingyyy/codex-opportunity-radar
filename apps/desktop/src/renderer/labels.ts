@@ -109,10 +109,10 @@ export const PROBE_NAMES: Record<string, string> = {
   temp_exposure: '%TEMP% 可读（已知）',
   review_scope: '盲审读取范围',
   turn: '探针会话可启动',
-  write: '命令写隔离',
+  write: '命令写隔离（纵深防御）',
   snapshot: '快照可读',
-  private: '命令读隔离（私人文件）',
-  network: '命令网络隔离',
+  private: '命令读隔离（私人文件）（纵深防御）',
+  network: '命令网络隔离（纵深防御）',
   submit: '提交通道（MCP）',
   search: '网页搜索可用',
 };

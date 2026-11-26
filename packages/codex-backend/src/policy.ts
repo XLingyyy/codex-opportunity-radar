@@ -17,6 +17,50 @@ export type InventoryView = Pick<CapabilityReport, 'inherited' | 'effective_conf
 export function webMode(role: Binding['role']) {
   return role === 'surfer' || role === 'researcher' ? 'live' : 'disabled';
 }
+// Inspect only the discriminants of pinned v2 ThreadItem carriers before schema
+// validation. A new item type must disable the role even if AJV cannot decode it.
+export function guardThreadItems(role: Binding['role'], method: string, payload: Wire) {
+  function check(item: Wire) {
+    switch (item?.type) {
+      case 'userMessage':
+      case 'agentMessage':
+      case 'reasoning':
+      case 'plan':
+        return;
+      case 'webSearch':
+        if (webMode(role) === 'live') return;
+        break;
+      case 'mcpToolCall':
+        if (item.server === 'radar' && gatewayTools.includes(item.tool)) return;
+        break;
+    }
+    const type = item?.type;
+    throw new BackendError(
+      'policy_violation',
+      typeof type === 'string' && /^[a-zA-Z0-9_]{1,80}$/.test(type) ? type : 'unknown',
+    );
+  }
+  function checkTurn(turn: Wire) {
+    if (Array.isArray(turn?.items)) turn.items.forEach(check);
+  }
+  switch (method) {
+    case 'item/started':
+    case 'item/completed':
+      check(payload?.item);
+      break;
+    case 'turn/start':
+    case 'turn/started':
+    case 'turn/completed':
+      checkTurn(payload?.turn);
+      break;
+    case 'thread/start':
+    case 'thread/resume':
+    case 'thread/read':
+    case 'thread/started':
+      if (Array.isArray(payload?.thread?.turns)) payload.thread.turns.forEach(checkTurn);
+      break;
+  }
+}
 export function restrictions(
   role: Binding['role'],
   model: string,
