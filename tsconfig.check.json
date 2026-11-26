@@ -2,6 +2,7 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "paths": {
+      "@radar/codex-backend": ["./packages/codex-backend/src/index.ts"],
       "@radar/contracts": ["./packages/contracts/src/index.ts"],
       "@radar/core": ["./packages/core/src/index.ts"],
       "@radar/gateway": ["./packages/gateway/src/index.ts"],
@@ -11,5 +12,5 @@
     }
   },
   "include": ["packages/**/*.ts", "vitest.config.ts"],
-  "exclude": ["**/dist", "**/node_modules"]
+  "exclude": ["**/dist", "**/node_modules", "packages/codex-backend/protocol"]
 }

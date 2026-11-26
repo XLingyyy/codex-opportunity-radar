@@ -114,13 +114,27 @@ export const materialSchema = z.strictObject({
 });
 export const capabilitySchema = z.strictObject({
   cli_version: label,
+  cli_path: z.string().optional(),
+  platform: label.optional(),
+  certification: z.enum(['uncertified', 'certified']).optional(),
+  schema_hash: z.string().nullable().optional(),
+  pinned_schema_hash: z.string().optional(),
+  effective_config: z.record(z.string(), z.json()).optional(),
+  enabled: z
+    .strictObject({
+      research: z.boolean(),
+      analysis: z.boolean().optional(),
+      independent_review: z.boolean(),
+    })
+    .optional(),
   os: label,
   sandbox_backend: label,
   checked_at: timestamp,
   checks: z.array(
     z.strictObject({
       name: label,
-      result: z.enum(['passed', 'partial', 'failed', 'unavailable']),
+      result: z.enum(['pass', 'fail', 'partial', 'not_tested', 'passed', 'failed', 'unavailable']),
+      observation: note.optional(),
       impact: label.nullable(),
     }),
   ),
@@ -178,5 +192,9 @@ export interface CodexBackend extends CapabilityProbe {
   events(attempt: BackendAttempt): AsyncIterable<Envelope>;
   cancel(attempt: BackendAttempt): Promise<void>;
   inspect(attempt: BackendAttempt): Promise<StageState>;
-  continue(previous: BackendAttempt, next: Binding): Promise<BackendAttempt>;
+  continue(
+    previous: BackendAttempt,
+    next: Binding,
+    mode?: 'same_thread' | 'rebuild',
+  ): Promise<BackendAttempt>;
 }

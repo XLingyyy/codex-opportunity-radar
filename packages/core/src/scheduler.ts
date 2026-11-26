@@ -33,6 +33,7 @@ import { mustGet, workerKey, type Projection } from './projection.js';
 
 type Stage = Binding['stage_id'];
 export interface WorkOrder extends AttemptPlan {
+  subject?: { topic: string } | { opportunity_id: string };
   binding: Binding;
   token: string;
   evidence: ReturnType<typeof snapshotItem>[];
@@ -551,6 +552,10 @@ export class Scheduler {
     );
     const order = {
       ...plan,
+      subject:
+        current.run.config.mode === 'discovery'
+          ? { topic: current.run.config.topic }
+          : { opportunity_id: current.run.config.opportunity_id },
       binding,
       evidence,
       artifacts,

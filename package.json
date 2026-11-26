@@ -11,6 +11,8 @@
     "apps/*"
   ],
   "scripts": {
+    "probe": "node packages/codex-backend/dist/manual.js probe",
+    "smoke:codex": "node packages/codex-backend/dist/manual.js smoke",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
     "build": "tsc -b",

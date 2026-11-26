@@ -1,6 +1,7 @@
 {
   "files": [],
   "references": [
+    { "path": "packages/codex-backend" },
     {
       "path": "packages/contracts"
     },

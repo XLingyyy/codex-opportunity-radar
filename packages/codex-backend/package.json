@@ -1,0 +1,21 @@
+{
+  "name": "@radar/codex-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0"
+  },
+  "dependencies": {
+    "@radar/contracts": "0.1.0",
+    "@radar/core": "0.1.0",
+    "ajv": "^8.20.0",
+    "zod": "^4.1.0"
+  }
+}

@@ -1,6 +1,14 @@
 import tsParser from '@typescript-eslint/parser';
 export default [
-  { ignores: ['**/dist/**', 'workspace/**', 'workspaces/**', 'node_modules/**'] },
+  {
+    ignores: [
+      '**/dist/**',
+      'packages/codex-backend/protocol/**',
+      'workspace/**',
+      'workspaces/**',
+      'node_modules/**',
+    ],
+  },
   {
     files: ['**/*.{ts,js}'],
     languageOptions: { parser: tsParser },
