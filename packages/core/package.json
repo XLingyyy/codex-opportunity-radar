@@ -1,0 +1,19 @@
+{
+  "name": "@radar/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./projection": {
+      "types": "./dist/projection.d.ts",
+      "import": "./dist/projection.js"
+    }
+  },
+  "dependencies": {
+    "@radar/contracts": "0.1.0"
+  }
+}

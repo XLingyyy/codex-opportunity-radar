@@ -1,0 +1,44 @@
+{
+  "synthetic": true,
+  "opportunities": [
+    "独立开发者产品演示短片",
+    "小微团队会议纪要整理",
+    "考试考点路线提醒",
+    "活动宣传物料延展",
+    "宠物店节日海报"
+  ],
+  "latest_run": "RUN-0412",
+  "state": "digesting",
+  "stages": {
+    "surfing": "completed",
+    "roundtable": "completed",
+    "blind-review": "completed",
+    "digesting": "running",
+    "launch-research": "pending",
+    "awaiting-decision": "pending"
+  },
+  "coverage": {
+    "sources": 7,
+    "channels": 3,
+    "buyers": 1,
+    "counterevidence": 2
+  },
+  "verification": [
+    9,
+    4,
+    3,
+    1
+  ],
+  "tasks": [
+    "pending",
+    "pending",
+    "pending",
+    "submitted"
+  ],
+  "metrics": [
+    "observed",
+    "scenario",
+    "unavailable",
+    "unavailable"
+  ]
+}

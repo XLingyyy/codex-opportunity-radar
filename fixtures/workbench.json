@@ -1,0 +1,1071 @@
+{
+  "synthetic": true,
+  "workbench_run_id": "RUN-0412",
+  "playback_run_id": "RUN-0411",
+  "opportunities": [
+    {
+      "opportunity_id": "10000000-0000-4000-8000-000000000001",
+      "short_code": "OR-7F3A",
+      "title": "独立开发者产品演示短片",
+      "status": "整理中",
+      "latest_run_id": null,
+      "updated_at": "2026-11-26T14:44:00+09:00"
+    },
+    {
+      "opportunity_id": "10000000-0000-4000-8000-000000000002",
+      "short_code": "OR-2A01",
+      "title": "小微团队会议纪要整理",
+      "status": "待决策",
+      "latest_run_id": null,
+      "updated_at": "2026-11-25T12:00:00+09:00"
+    },
+    {
+      "opportunity_id": "10000000-0000-4000-8000-000000000003",
+      "short_code": "OR-3B02",
+      "title": "考试考点路线提醒",
+      "status": "已暂停",
+      "latest_run_id": null,
+      "updated_at": "2026-11-23T12:00:00+09:00"
+    },
+    {
+      "opportunity_id": "10000000-0000-4000-8000-000000000004",
+      "short_code": "OR-4C03",
+      "title": "活动宣传物料延展",
+      "status": "证据不足",
+      "latest_run_id": null,
+      "updated_at": "2026-11-23T13:00:00+09:00"
+    },
+    {
+      "opportunity_id": "10000000-0000-4000-8000-000000000005",
+      "short_code": "OR-5D04",
+      "title": "宠物店节日海报",
+      "status": "新发现",
+      "latest_run_id": null,
+      "updated_at": "2026-11-26T14:56:00+09:00"
+    }
+  ],
+  "config": {
+    "mode": "deep_dive",
+    "opportunity_id": "10000000-0000-4000-8000-000000000001",
+    "surfers": 3,
+    "targets": {
+      "sources": 5,
+      "channels": 2,
+      "buyers": 1,
+      "counterevidence": 1
+    },
+    "max_rounds": 3,
+    "max_stagnant_rounds": 2,
+    "max_minutes": 45,
+    "concurrency": 3,
+    "profiles": {
+      "surfer": {
+        "model": "gpt-6.2-sol",
+        "reasoning": "medium"
+      },
+      "host": {
+        "model": "gpt-6.2-astra",
+        "reasoning": "high"
+      },
+      "reviewer": {
+        "model": "gpt-6.2-astra",
+        "reasoning": "high"
+      },
+      "editor": {
+        "model": "gpt-6.2-sol",
+        "reasoning": "medium"
+      },
+      "researcher": {
+        "model": "gpt-6.2-astra",
+        "reasoning": "high"
+      }
+    }
+  },
+  "workers": [
+    {
+      "worker_id": "A",
+      "model": "gpt-6.2-sol",
+      "assignment": "公开论坛、问答社区",
+      "status": "running",
+      "round": 2,
+      "coverage": {
+        "sources": 2,
+        "channels": 1,
+        "buyers": 0,
+        "counterevidence": 0
+      },
+      "new_qualified": 2,
+      "evidence_ids": [
+        "E-12",
+        "E-07",
+        "E-04",
+        "E-15"
+      ],
+      "message": null
+    },
+    {
+      "worker_id": "B",
+      "model": "gpt-6.2-sol",
+      "assignment": "二手交易平台公开索引",
+      "status": "blocked",
+      "round": 2,
+      "coverage": {
+        "sources": 0,
+        "channels": 0,
+        "buyers": 0,
+        "counterevidence": 0
+      },
+      "new_qualified": 0,
+      "evidence_ids": [],
+      "message": "3 个页面需要登录，已转为人工补料"
+    },
+    {
+      "worker_id": "C",
+      "model": "gpt-6.2-sol",
+      "assignment": "反证与免费替代",
+      "status": "completed",
+      "round": 2,
+      "coverage": {
+        "sources": 2,
+        "channels": 1,
+        "buyers": 0,
+        "counterevidence": 1
+      },
+      "new_qualified": 1,
+      "evidence_ids": [
+        "E-18",
+        "E-21",
+        "E-22"
+      ],
+      "message": "已完成·覆盖达标"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "E-12",
+      "title": "上线前希望委托制作演示片",
+      "domain": "forum.example",
+      "assessment": {
+        "evidence_id": "E-12",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "captured",
+        "quote_match_status": "matched",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-15",
+      "title": "小团队发布付费试做需求",
+      "domain": "market.example",
+      "assessment": {
+        "evidence_id": "E-15",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "captured",
+        "quote_match_status": "matched",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-07",
+      "title": "单条演示片的公开报价",
+      "domain": "tools.example",
+      "assessment": {
+        "evidence_id": "E-07",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "captured",
+        "quote_match_status": "matched",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-18",
+      "title": "免费工具的演示效果",
+      "domain": "forum.example",
+      "assessment": {
+        "evidence_id": "E-18",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "captured",
+        "quote_match_status": "matched",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-21",
+      "title": "上一年度的报价",
+      "domain": "market.example",
+      "assessment": {
+        "evidence_id": "E-21",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "captured",
+        "quote_match_status": "matched",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-22",
+      "title": "逐帧调整需要人工",
+      "domain": "tools.example",
+      "assessment": {
+        "evidence_id": "E-22",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "captured",
+        "quote_match_status": "matched",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-01",
+      "title": "新版本发布日历",
+      "domain": "forum.example",
+      "assessment": {
+        "evidence_id": "E-01",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "captured",
+        "quote_match_status": "matched",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-02",
+      "title": "上线前两周的准备清单",
+      "domain": "market.example",
+      "assessment": {
+        "evidence_id": "E-02",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "captured",
+        "quote_match_status": "matched",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-03",
+      "title": "演示脚本模板",
+      "domain": "tools.example",
+      "assessment": {
+        "evidence_id": "E-03",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "captured",
+        "quote_match_status": "matched",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-04",
+      "title": "论坛索引中的预算说明",
+      "domain": "forum.example",
+      "assessment": {
+        "evidence_id": "E-04",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "search_snippet_only",
+        "quote_match_status": "pending",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-05",
+      "title": "问答摘要提到制作时长",
+      "domain": "market.example",
+      "assessment": {
+        "evidence_id": "E-05",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "search_snippet_only",
+        "quote_match_status": "pending",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-06",
+      "title": "上线宣传清单摘要",
+      "domain": "tools.example",
+      "assessment": {
+        "evidence_id": "E-06",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "search_snippet_only",
+        "quote_match_status": "pending",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-08",
+      "title": "同类工具搜索摘要",
+      "domain": "forum.example",
+      "assessment": {
+        "evidence_id": "E-08",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "search_snippet_only",
+        "quote_match_status": "pending",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-09",
+      "title": "交易索引需要登录",
+      "domain": "market.example",
+      "assessment": {
+        "evidence_id": "E-09",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "login_required",
+        "quote_match_status": "pending",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-10",
+      "title": "生活方式社区需要登录",
+      "domain": "tools.example",
+      "assessment": {
+        "evidence_id": "E-10",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "login_required",
+        "quote_match_status": "pending",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-11",
+      "title": "评论页需要登录",
+      "domain": "forum.example",
+      "assessment": {
+        "evidence_id": "E-11",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "login_required",
+        "quote_match_status": "pending",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    },
+    {
+      "evidence_id": "E-13",
+      "title": "原文与摘要摘录不符",
+      "domain": "market.example",
+      "assessment": {
+        "evidence_id": "E-13",
+        "verifier_version": "synthetic-v1",
+        "taxonomy_version": "v1",
+        "snapshot_id": "SNAP-v1",
+        "basis_refs": [],
+        "schema_status": "passed",
+        "capture_status": "captured",
+        "quote_match_status": "quote_mismatch",
+        "semantic_status": "pending",
+        "provenance_status": "pending"
+      }
+    }
+  ],
+  "gaps": [
+    {
+      "description": "未找到明确付费请求",
+      "worker_id": "A",
+      "next_action": "换用“代做/找人做”等措辞"
+    },
+    {
+      "description": "报价区间缺少第二来源",
+      "worker_id": "C",
+      "next_action": "查找同类服务公开报价"
+    }
+  ],
+  "research": {
+    "snapshot_id": "SNAP-v1",
+    "frozen_at": "2026-11-26T14:31:00+09:00",
+    "host_model": "gpt-6.2-astra",
+    "claims": [
+      {
+        "program": {
+          "claim_id": "C-1",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "独立开发者愿为 60 秒演示片付费",
+          "status": "corroborated",
+          "support": [
+            "E-12",
+            "E-15"
+          ],
+          "opposition": [],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": "大陆",
+            "channel": null,
+            "time_window": "近 30 天",
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": []
+        }
+      },
+      {
+        "program": {
+          "claim_id": "C-2",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "常见报价 200–500 元/条",
+          "status": "source_statement_checked",
+          "support": [
+            "E-07"
+          ],
+          "opposition": [
+            "E-21"
+          ],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": "人民币",
+            "basis": "单条"
+          },
+          "assumptions": [],
+          "gaps": []
+        }
+      },
+      {
+        "program": {
+          "claim_id": "C-3",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "需求集中在产品上线前两周",
+          "status": "inferred",
+          "support": [
+            "E-12"
+          ],
+          "opposition": [],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": []
+        }
+      },
+      {
+        "program": {
+          "claim_id": "C-4",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "AI 工具已能免费完成同等质量",
+          "status": "disputed",
+          "support": [
+            "E-18"
+          ],
+          "opposition": [
+            "E-15",
+            "E-22"
+          ],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": []
+        }
+      },
+      {
+        "program": {
+          "claim_id": "C-5",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "有回头客",
+          "status": "unknown",
+          "support": [],
+          "opposition": [],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": [
+            "缺少重复订单记录"
+          ]
+        }
+      },
+      {
+        "program": {
+          "claim_id": "C-6",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "上线前需要准备产品素材",
+          "status": "corroborated",
+          "support": [
+            "E-01",
+            "E-02"
+          ],
+          "opposition": [],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": []
+        }
+      },
+      {
+        "program": {
+          "claim_id": "C-7",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "演示脚本需要与操作同步",
+          "status": "corroborated",
+          "support": [
+            "E-03",
+            "E-22"
+          ],
+          "opposition": [],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": []
+        }
+      },
+      {
+        "program": {
+          "claim_id": "C-8",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "卖家提供单条报价",
+          "status": "corroborated",
+          "support": [
+            "E-07",
+            "E-21"
+          ],
+          "opposition": [],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": []
+        }
+      },
+      {
+        "program": {
+          "claim_id": "C-9",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "脚本可能减少返工",
+          "status": "inferred",
+          "support": [
+            "E-03"
+          ],
+          "opposition": [],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": []
+        }
+      },
+      {
+        "program": {
+          "claim_id": "C-10",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "版本更新可能带来新需求",
+          "status": "inferred",
+          "support": [
+            "E-01"
+          ],
+          "opposition": [],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": []
+        }
+      },
+      {
+        "program": {
+          "claim_id": "C-11",
+          "snapshot_id": "SNAP-v1",
+          "taxonomy_version": "v1"
+        },
+        "proposed": {
+          "statement": "旧报价适用于本月",
+          "status": "disputed",
+          "support": [
+            "E-21"
+          ],
+          "opposition": [
+            "E-07"
+          ],
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": []
+        }
+      }
+    ],
+    "claim_totals": {
+      "corroborated": 4,
+      "inferred": 3,
+      "disputed": 2
+    },
+    "conflicts": [
+      {
+        "claim_id": "C-2",
+        "other_id": "E-21",
+        "relation": "时间不同",
+        "resolution": "保留两者，标注 2025 年与 2026 年报价"
+      },
+      {
+        "claim_id": "C-4",
+        "other_id": "E-15",
+        "relation": "真矛盾",
+        "resolution": "保留争议，待补证"
+      }
+    ],
+    "review": {
+      "mode": "independent",
+      "submitted_at": "2026-11-26T14:44:00+09:00",
+      "revealed": true,
+      "comparison": [
+        {
+          "host": "有公开的付费请求",
+          "reviewer": "付费意向有可定位摘录",
+          "differs": false
+        },
+        {
+          "host": "可报告观测报价",
+          "reviewer": "报价证据仅 1 个独立来源，不足以支持区间",
+          "differs": true
+        },
+        {
+          "host": "免费替代效果仍有争议",
+          "reviewer": "需要同题对照片段",
+          "differs": false
+        }
+      ]
+    },
+    "card": {
+      "grade": "E2",
+      "score": 64,
+      "score_band": "B",
+      "recommendation_threshold": 70,
+      "summary": "独立开发者与小团队，为新产品上线购买 30–90 秒的中文操作演示短片。",
+      "numbers": [
+        {
+          "kind": "observed",
+          "metric": "单条报价",
+          "unit": "元/条",
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "channel": null,
+            "observation_window": null
+          },
+          "estimate": null,
+          "interval": [
+            200,
+            500
+          ],
+          "interval_kind": "observed_range",
+          "sample": {
+            "successes": null,
+            "eligible_completed_trials": null
+          },
+          "formula_id": null,
+          "evidence_refs": [
+            "E-07"
+          ],
+          "assumptions": [],
+          "missing_inputs": [],
+          "limitations": [
+            "单一来源报价"
+          ],
+          "invalidation_conditions": []
+        },
+        {
+          "kind": "scenario",
+          "metric": "单条交付工时",
+          "unit": "小时",
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "channel": null,
+            "observation_window": null
+          },
+          "estimate": null,
+          "interval": [
+            2,
+            4
+          ],
+          "interval_kind": "scenario_bounds",
+          "sample": {
+            "successes": null,
+            "eligible_completed_trials": null
+          },
+          "formula_id": "user_bounds",
+          "evidence_refs": [],
+          "assumptions": [
+            {
+              "value": "每条工时 2–4 小时",
+              "source": "合成用户设定"
+            }
+          ],
+          "missing_inputs": [],
+          "limitations": [],
+          "invalidation_conditions": []
+        },
+        {
+          "kind": "unavailable",
+          "metric": "14 天成交率",
+          "unit": "%",
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "channel": null,
+            "observation_window": null
+          },
+          "estimate": null,
+          "interval": null,
+          "interval_kind": null,
+          "sample": {
+            "successes": null,
+            "eligible_completed_trials": null
+          },
+          "formula_id": null,
+          "evidence_refs": [],
+          "assumptions": [],
+          "missing_inputs": [
+            "完整尝试记录"
+          ],
+          "limitations": [],
+          "invalidation_conditions": []
+        },
+        {
+          "kind": "unavailable",
+          "metric": "可触达月需求",
+          "unit": "条/月",
+          "scope": {
+            "buyer_segment": "独立开发者",
+            "channel": null,
+            "observation_window": null
+          },
+          "estimate": null,
+          "interval": null,
+          "interval_kind": null,
+          "sample": {
+            "successes": null,
+            "eligible_completed_trials": null
+          },
+          "formula_id": null,
+          "evidence_refs": [],
+          "assumptions": [],
+          "missing_inputs": [
+            "可触达买方数",
+            "购买频次"
+          ],
+          "limitations": [],
+          "invalidation_conditions": []
+        }
+      ],
+      "signals": [
+        "多款工具在 12 月有版本发布",
+        "无法估计剩余热度"
+      ],
+      "next_review": "7 天后",
+      "gap": "缺少第二个独立的付费请求来源。",
+      "cheapest_test": "发布一条试做报价，观察 72 小时内的询盘数量。需要你的批准。",
+      "launch_plan": "先由人确认报价与交付工时，再登记试验结果。"
+    }
+  },
+  "tasks": [
+    {
+      "task_id": "T-01",
+      "run_id": "RUN-0412",
+      "platform": "二手交易 App",
+      "instruction": "搜索“产品演示 代做”，按最新排序，截图近 7 天的前 10 条",
+      "worker_id": "B",
+      "due_at": "2026-11-26T18:00:00+09:00",
+      "status": "pending"
+    },
+    {
+      "task_id": "T-02",
+      "run_id": "RUN-0412",
+      "platform": "生活方式社区 App",
+      "instruction": "请截图：报价区间相关评论",
+      "worker_id": "A",
+      "due_at": "2026-11-26T18:00:00+09:00",
+      "status": "pending"
+    },
+    {
+      "task_id": "T-03",
+      "run_id": "RUN-0412",
+      "platform": "二手交易 App",
+      "instruction": "核对免费模板的使用条件",
+      "worker_id": "C",
+      "due_at": "2026-11-26T18:00:00+09:00",
+      "status": "pending"
+    },
+    {
+      "task_id": "T-04",
+      "run_id": "RUN-0412",
+      "platform": "生活方式社区 App",
+      "instruction": "查看预算标注并摘录可见原话",
+      "worker_id": "B",
+      "due_at": "2026-11-26T18:00:00+09:00",
+      "status": "pending"
+    }
+  ],
+  "capability": {
+    "cli_version": "0.169.1",
+    "os": "Windows 11",
+    "sandbox_backend": "windows-restricted",
+    "checked_at": "2026-11-26T14:00:00+09:00",
+    "checks": [
+      {
+        "name": "命令写隔离",
+        "result": "passed",
+        "impact": null
+      },
+      {
+        "name": "命令读隔离（私人文件）",
+        "result": "passed",
+        "impact": null
+      },
+      {
+        "name": "命令网络隔离",
+        "result": "passed",
+        "impact": null
+      },
+      {
+        "name": "提交通道（MCP）",
+        "result": "passed",
+        "impact": null
+      },
+      {
+        "name": "盲审读取隔离",
+        "result": "partial",
+        "impact": "盲审降级为普通复核"
+      },
+      {
+        "name": "实际工具集白名单",
+        "result": "passed",
+        "impact": null
+      },
+      {
+        "name": "网页搜索可用",
+        "result": "passed",
+        "impact": null
+      },
+      {
+        "name": "登录浏览器",
+        "result": "unavailable",
+        "impact": "受限平台使用人工补料"
+      }
+    ],
+    "inherited": [
+      {
+        "name": "合成用户级 MCP",
+        "blocked": true
+      },
+      {
+        "name": "合成用户级 hook",
+        "blocked": true
+      }
+    ]
+  },
+  "material": {
+    "task_id": "T-04",
+    "observed_at": "2026-11-26T14:42:00+09:00",
+    "excerpt": "合成示例：可见文字标注为预算。",
+    "price_kind": "budget",
+    "redacted": true,
+    "screenshot": {
+      "name": "synthetic-redacted.png",
+      "media_type": "image/png",
+      "redacted_regions": 2,
+      "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAJAAAABACAIAAAB6GmnAAAABDElEQVR4nO3awUrDQBRA0f6zCC6lCN25VPAzhe7dhUJpoYlmcuOBu3wMmZxsHuRwPn8r1GH4E+ihgMUCFgtYLGCxgMUCFusm2Mfn19Tr8W3q6fll6v7M8LvtMmCxVgWbd86QmeEwwPYOtvylXJ+5caTLmeEwwIABAwZsPtjyl3J95saRLmeGwwADBmz3YPpDsOVf8fC77TJgsYDFAhZr1cVZwP5dwGIBi2VxjgUslt/cYgGLBSwWsFjAYgGLBSwWsFg3wY6nd60WsFjAYgGL9Qtg2mbAYgGLBSwWsFjAYgGLZQ9btBUB20TDVYAB23XDVeaAaZsBiwUsFrBYwGIBiwUsFrBYwGIBiwUs1g/E488a1PhxJQAAAABJRU5ErkJggg=="
+    }
+  },
+  "playback_proposal": {
+    "source_url": "https://forum.example/synthetic/demo",
+    "excerpt": "希望委托制作中文操作演示短片。",
+    "locator": "合成帖子第 2 段",
+    "language": "zh-CN",
+    "proposed_type": "explicit_paid_request",
+    "reason_refs": []
+  },
+  "other_runs": [
+    {
+      "run_id": "RUN-0409",
+      "opportunity_id": "10000000-0000-4000-8000-000000000002",
+      "started_at": "2026-11-25T12:00:00+09:00",
+      "state": "awaiting-decision",
+      "stages": {
+        "surfing": "completed",
+        "roundtable": "completed",
+        "blind-review": "completed",
+        "digesting": "completed",
+        "launch-research": "completed",
+        "awaiting-decision": "running"
+      },
+      "surf_result": {
+        "outcome": "covered",
+        "coverage_met": true
+      }
+    },
+    {
+      "run_id": "RUN-0408",
+      "opportunity_id": "10000000-0000-4000-8000-000000000003",
+      "started_at": "2026-11-23T12:00:00+09:00",
+      "state": "paused",
+      "stages": {
+        "surfing": "paused"
+      },
+      "surf_result": null
+    },
+    {
+      "run_id": "RUN-0407",
+      "opportunity_id": "10000000-0000-4000-8000-000000000004",
+      "started_at": "2026-11-23T13:00:00+09:00",
+      "state": "completed",
+      "stages": {
+        "surfing": "completed",
+        "digesting": "completed",
+        "launch-research": "skipped"
+      },
+      "surf_result": {
+        "outcome": "exhausted",
+        "coverage_met": false
+      }
+    }
+  ]
+}

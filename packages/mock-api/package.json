@@ -1,0 +1,16 @@
+{
+  "name": "@radar/mock-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/packages/mock-api/src/index.d.ts",
+      "import": "./dist/packages/mock-api/src/index.js"
+    }
+  },
+  "dependencies": {
+    "@radar/contracts": "0.1.0",
+    "@radar/core": "0.1.0"
+  }
+}
