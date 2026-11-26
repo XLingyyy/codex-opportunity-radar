@@ -1,0 +1,32 @@
+# Dependencies & builds
+node_modules/
+dist/
+out/
+build/
+release/
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs
+*.log
+npm-debug.log*
+
+# User workspaces must never be committed
+workspace/
+workspaces/
+*.workspace/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
