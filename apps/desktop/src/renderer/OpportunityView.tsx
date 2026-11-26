@@ -1,0 +1,357 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, CircleAlert, CircleHelp, CirclePause, CircleX, RefreshCw } from 'lucide-react';
+import type { ManualTaskView, OpportunityDetail, RadarApi, Run } from '@radar/contracts';
+import { STAGES, formatClock, type StageId } from './labels';
+import { Chip, Dialog, Empty } from './ui';
+import { OverviewTab } from './tabs/Overview';
+import { SurfTab } from './tabs/Surf';
+import { RoundtableTab, ReviewPanel } from './tabs/Roundtable';
+import { CardTab } from './tabs/Card';
+import { LaunchTab, LogTab } from './tabs/Simple';
+
+export type TabId = 'overview' | 'surf' | 'roundtable' | 'review' | 'card' | 'launch' | 'log';
+const TABS: { id: TabId; label: string }[] = [
+  { id: 'overview', label: '概览' },
+  { id: 'surf', label: '冲浪' },
+  { id: 'roundtable', label: '圆桌' },
+  { id: 'review', label: '盲审' },
+  { id: 'card', label: '机会卡' },
+  { id: 'launch', label: '落地方案' },
+  { id: 'log', label: '日志' },
+];
+
+type DecisionAction = 'approve' | 'pause' | 'abandon';
+const DECISION_TEXT: Record<DecisionAction, { title: string; body: string; button: string }> = {
+  approve: {
+    title: '批准试验',
+    body: '批准只会登记一条决策记录。工作台不会代你发布、联系客户或付款，后续的对外动作仍由你亲自完成。',
+    button: '登记批准',
+  },
+  pause: {
+    title: '暂停这个机会',
+    body: '登记一条暂停决策。已有的证据和结论都会保留，之后可以重新发起运行。',
+    button: '登记暂停',
+  },
+  abandon: {
+    title: '放弃这个机会',
+    body: '登记一条放弃决策。历史记录不会被删除。',
+    button: '登记放弃',
+  },
+};
+
+export function OpportunityView({
+  api,
+  opportunityId,
+  tasks,
+  onManual,
+  onChanged,
+  initialTab,
+  initialRunId,
+}: {
+  api: RadarApi;
+  opportunityId: string;
+  tasks: ManualTaskView[];
+  onManual: (taskId?: string) => void;
+  onChanged: () => Promise<void>;
+  initialTab?: TabId;
+  initialRunId?: string;
+}) {
+  const [detail, setDetail] = useState<OpportunityDetail | null | undefined>(undefined);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [run, setRun] = useState<Run | null>(null);
+  const [tab, setTab] = useState<TabId>(
+    initialTab && TABS.some((t) => t.id === initialTab) ? initialTab : 'overview',
+  );
+  const [decision, setDecision] = useState<DecisionAction | null>(null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api.getOpportunity(opportunityId).then((d) => {
+      if (!live) return;
+      setDetail(d);
+      const linked = d?.runs.find((r) => r.run_id === initialRunId)?.run_id;
+      setRunId(linked ?? d?.opportunity.latest_run_id ?? d?.runs[0]?.run_id ?? null);
+    });
+    return () => {
+      live = false;
+    };
+  }, [api, opportunityId]);
+
+  const loadRun = useCallback(async () => {
+    if (!runId) return setRun(null);
+    setRun(await api.getRun(runId));
+  }, [api, runId]);
+
+  // Re-read the run whenever the backend reports an event for it.
+  const pending = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    loadRun();
+    if (!runId) return;
+    const unsubscribe = api.subscribeRun(runId, (event) => {
+      window.clearTimeout(pending.current);
+      pending.current = window.setTimeout(() => {
+        loadRun();
+        if (event.event_type === 'StageChanged') onChanged();
+      }, 150);
+    });
+    return () => {
+      window.clearTimeout(pending.current);
+      unsubscribe();
+    };
+  }, [api, runId, loadRun, onChanged]);
+
+  if (detail === undefined) return <Empty>加载中…</Empty>;
+  if (detail === null) return <Empty>找不到这个机会。</Empty>;
+  const { opportunity } = detail;
+
+  async function submitDecision() {
+    if (!decision) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.recordDecision({
+        opportunity_id: opportunity.opportunity_id,
+        action: decision,
+        ...(reason.trim() ? { reason: reason.trim() } : {}),
+      });
+      setDecision(null);
+      setReason('');
+      setDetail(await api.getOpportunity(opportunityId));
+      await onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canApprove = run?.state === 'awaiting-decision';
+
+  return (
+    <div>
+      <header className="op-head">
+        <h1>{opportunity.title}</h1>
+        <span className="op-code">{opportunity.short_code}</span>
+        <div className="actions">
+          <button
+            className="btn"
+            disabled={!canApprove}
+            title={canApprove ? undefined : '流水线走到“决策”阶段后才能批准'}
+            onClick={() => setDecision('approve')}
+          >
+            批准
+          </button>
+          <button className="btn" onClick={() => setDecision('pause')}>
+            暂停
+          </button>
+          <button className="btn" onClick={() => setDecision('abandon')}>
+            放弃
+          </button>
+        </div>
+      </header>
+
+      {run ? (
+        <>
+          <Pipeline run={run} />
+          <nav className="tabs" role="tablist">
+            {TABS.map((t) => (
+              <button
+                key={t.id}
+                role="tab"
+                className="tab"
+                aria-selected={tab === t.id}
+                onClick={() => setTab(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </nav>
+          <RunInfo run={run} runs={detail.runs} onSelectRun={setRunId} />
+          <div style={{ marginTop: 14 }}>
+            {tab === 'overview' && (
+              <OverviewTab
+                run={run}
+                tasks={tasks.filter((t) => t.run_id === run.run_id)}
+                onTab={setTab}
+                onManual={onManual}
+              />
+            )}
+            {tab === 'surf' && (
+              <SurfTab
+                run={run}
+                onManual={() => onManual()}
+                onStop={async () => {
+                  await api.cancelRun(run.run_id);
+                  await loadRun();
+                }}
+              />
+            )}
+            {tab === 'roundtable' && <RoundtableTab run={run} />}
+            {tab === 'review' && <ReviewPanel research={run.research} standalone />}
+            {tab === 'card' && (
+              <CardTab
+                run={run}
+                title={opportunity.title}
+                canApprove={canApprove}
+                onDecision={setDecision}
+                onTab={setTab}
+              />
+            )}
+            {tab === 'launch' && <LaunchTab run={run} />}
+            {tab === 'log' && <LogTab run={run} />}
+          </div>
+        </>
+      ) : (
+        <Empty>这个机会还没有运行记录。点击左下角“深挖运行”开始第一轮调研。</Empty>
+      )}
+
+      {detail.decisions.length > 0 && (
+        <p className="hint" style={{ marginTop: 14 }}>
+          已登记决策：
+          {detail.decisions
+            .map((d) => ({ approve: '批准', pause: '暂停', abandon: '放弃' })[d.action])
+            .join('、')}
+        </p>
+      )}
+
+      {decision && (
+        <Dialog
+          title={DECISION_TEXT[decision].title}
+          width={480}
+          onClose={() => setDecision(null)}
+          footer={
+            <>
+              <button className="btn" onClick={() => setDecision(null)}>
+                取消
+              </button>
+              <button className="btn btn-primary" disabled={busy} onClick={submitDecision}>
+                {DECISION_TEXT[decision].button}
+              </button>
+            </>
+          }
+        >
+          <p className="secondary">{DECISION_TEXT[decision].body}</p>
+          <textarea
+            className="input"
+            placeholder="原因（可选）"
+            value={reason}
+            maxLength={4000}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          {error && <p className="error">{error}</p>}
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
+function StepIcon({ state }: { state: string }) {
+  switch (state) {
+    case 'completed':
+      return <Check size={16} strokeWidth={3} />;
+    case 'running':
+      return <RefreshCw size={15} strokeWidth={2.5} />;
+    case 'failed':
+      return <CircleX size={16} />;
+    case 'blocked':
+      return <CircleAlert size={16} />;
+    case 'paused':
+      return <CirclePause size={16} />;
+    case 'unknown':
+      return <CircleHelp size={16} />;
+    default:
+      return null;
+  }
+}
+
+const STATE_TEXT: Record<string, string> = {
+  completed: '已完成',
+  running: '进行中',
+  pending: '未开始',
+  failed: '失败',
+  blocked: '受阻',
+  paused: '已暂停',
+  unknown: '状态未知',
+  cancelled: '已取消',
+  skipped: '已跳过',
+};
+
+function Pipeline({ run }: { run: Run }) {
+  const review = run.research?.review.mode;
+  return (
+    <ol className="pipeline" aria-label="流水线进度" style={{ listStyle: 'none', padding: 0 }}>
+      {STAGES.map((s, i) => {
+        const state = run.stages[s.id as StageId] ?? 'pending';
+        const next = STAGES[i + 1];
+        const nextState = next ? run.stages[next.id] : undefined;
+        return (
+          <li key={s.id} style={{ display: 'contents' }}>
+            <span className={`step step-${state}`} title={STATE_TEXT[state]}>
+              <span className="step-icon">
+                <StepIcon state={state} />
+              </span>
+              {s.label}
+              {state === 'completed' && <Check size={14} className="step-tick" />}
+              {s.id === 'blind-review' && review && (
+                <Chip tone={review === 'independent' ? 'green' : 'amber'}>
+                  {review === 'independent' ? '独立盲审' : '普通复核'}
+                </Chip>
+              )}
+            </span>
+            {next && (
+              <span
+                className={`connector${
+                  state === 'completed' && nextState === 'running'
+                    ? ' connector-active'
+                    : state === 'completed'
+                      ? ' connector-done'
+                      : ''
+                }`}
+              />
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function RunInfo({
+  run,
+  runs,
+  onSelectRun,
+}: {
+  run: Run;
+  runs: Run[];
+  onSelectRun: (id: string) => void;
+}) {
+  return (
+    <div className="info-bar">
+      <span>
+        运行{' '}
+        {runs.length > 1 ? (
+          <select
+            aria-label="切换运行"
+            value={run.run_id}
+            onChange={(e) => onSelectRun(e.target.value)}
+          >
+            {runs.map((r) => (
+              <option key={r.run_id} value={r.run_id}>
+                {r.run_id}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="mono">{run.run_id}</span>
+        )}
+      </span>
+      <span className="bullet">{run.config.mode === 'deep_dive' ? '深挖模式' : '发现模式'}</span>
+      <span className="bullet">开始于 {formatClock(run.started_at)}</span>
+      <span className="bullet">冲浪员 {run.config.surfers}</span>
+      <span className="bullet">并发 {run.config.concurrency}</span>
+    </div>
+  );
+}

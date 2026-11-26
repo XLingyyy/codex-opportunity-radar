@@ -19,7 +19,10 @@
     "pretest": "npm run build",
     "lint": "eslint .",
     "format:check": "prettier --check .",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "dev:renderer": "npm run dev:renderer -w @radar/desktop",
+    "typecheck:renderer": "npm run typecheck -w @radar/desktop",
+    "test:renderer": "npm run test -w @radar/desktop"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
