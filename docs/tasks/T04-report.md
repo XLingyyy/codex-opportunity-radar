@@ -61,3 +61,23 @@ Get-ChildItem -LiteralPath $smokeDir -Force
 ```
 
 smoke 预期输出带 thread / turn ID 的开始、网关调用和完成事件。只有在 turn 成功且唯一的合成提交得到持久回执时，末行输出 `One synthetic submission verified` 并退出 0。结束后 smoke 工作区应为空。本次实施没有运行这两个真实 CLI 命令，也没有执行 Git 提交或推送。
+
+## T04a 修复
+
+Windows 的五项沙箱检查现在只向 `command/exec` 发送 `command`、`cwd` 和 `timeoutMs`（5000 毫秒）。所有平台均省略 `outputBytesCap` 和 `disableOutputCap`，使用服务端默认输出上限。POSIX 额外保留 `LC_ALL=C`，用于识别文件命令的权限错误。假 app-server 拒绝测试注入的旧参数后，只有 `write` 为 `not_tested`，其 `observation` 包含服务端消息 `custom outputBytesCap is not supported with windows sandbox`。其余四项沙箱检查和后续 turn、提交均完成。
+
+| RPC 方法 | 每次请求的默认超时 | 超时后的处理 |
+| --- | --- | --- |
+| `mcpServerStatus/list`、`hooks/list`、`skills/list`、`permissionProfile/list` | 60 秒 | 用首次发送的参数和新的请求 ID 重试一次。再次超时则报告失败。 |
+| `config/read`、`thread/read` | 60 秒 | 直接报告失败。 |
+| 其余方法，包括 `thread/start`、`turn/start` 和 `command/exec` | 15 秒 | 直接报告失败。 |
+
+新增 7 项回归测试。假 app-server 暂缓首次 MCP 状态列表响应，在重试时先返回有效的 radar 清单，再发送首次请求的迟到错误。客户端完成 inventory 后仍能在同一连接上读取配置。超时测试使用可控时钟核对请求次数、参数和超时边界。
+
+| 仓库根目录命令 | Windows 验证结果 |
+| --- | --- |
+| `npm test`（Node 24.14.1，npm 11.11.0） | 退出 0，8 个文件，112 项通过（原有 105 项、新增 7 项），0 失败、0 跳过 |
+| `npm run build`、`npm run typecheck`、`npm run lint`、`npm run format:check`、`npm run typecheck:renderer` | 各命令均退出 0 |
+| `.\node_modules\.t01-verification-cache\node.exe node_modules/vitest/vitest.mjs run`（Node 22.0.0） | 退出 0，8 个文件，112 项通过，0 失败、0 跳过 |
+
+本次验收使用仓库内的假 app-server。Windows 11 / CLI 0.169.1 的真实沙箱结果仍待审查者按上文的 probe 命令复测。

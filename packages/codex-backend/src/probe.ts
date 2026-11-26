@@ -141,8 +141,7 @@ async function checkSandbox(client: AppServerClient, cwd: string, dir: string, s
       cwd,
       command,
       timeoutMs: 5000,
-      outputBytesCap: 4096,
-      env: { LC_ALL: 'C' },
+      ...(!win && { env: { LC_ALL: 'C' } }),
     });
   const denied = (r: Wire) =>
     r.exitCode !== 0 &&

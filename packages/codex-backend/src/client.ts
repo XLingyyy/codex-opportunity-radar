@@ -10,6 +10,13 @@ import {
 } from './protocol.js';
 import { launch, killTree, type Command } from './process.js';
 import { StderrTail } from './stderr.js';
+
+const listMethods = new Set<Method>([
+  'mcpServerStatus/list',
+  'hooks/list',
+  'skills/list',
+  'permissionProfile/list',
+]);
 export interface Audit {
   action: 'denied' | 'ignored';
   method: string;
@@ -19,6 +26,7 @@ export class AppServerClient {
   readonly closed: Promise<void>;
   private reaping?: Promise<void>;
   private fault?: BackendError;
+  private expired = new Set<number>();
   private pending = new Map<
     number,
     {
@@ -36,7 +44,7 @@ export class AppServerClient {
     private readonly receive: (method: string, params: Wire) => void,
     private readonly onFailure: (error: BackendError) => void,
     private readonly audit: (entry: Audit) => void = () => {},
-    private readonly timeout = 15000,
+    private readonly timeout?: number,
     receipt?: string,
     scratch = cwd,
   ) {
@@ -93,6 +101,7 @@ export class AppServerClient {
       p.reject(error);
     }
     this.pending.clear();
+    this.expired.clear();
     if (notify) this.onFailure(error);
   }
   private send(value: Wire) {
@@ -117,13 +126,16 @@ export class AppServerClient {
       else this.audit({ action: 'ignored', method: method.slice(0, 128) });
       return;
     }
-    const p = this.pending.get(msg.id);
-    if (!p || !id || 'result' in msg === 'error' in msg) throw new Error('Unexpected response');
+    if (!id || 'result' in msg === 'error' in msg) throw new Error('Unexpected response');
     if (
       'error' in msg &&
       (!msg.error || !Number.isSafeInteger(msg.error.code) || typeof msg.error.message !== 'string')
     )
       throw new Error('Invalid RPC error');
+    // A timed-out list call can still reply after its replacement has been sent.
+    if (this.expired.delete(msg.id)) return;
+    const p = this.pending.get(msg.id);
+    if (!p) throw new Error('Unexpected response');
     const result = 'result' in msg ? response(p.method, msg.result) : null;
     this.pending.delete(msg.id);
     clearTimeout(p.timer);
@@ -132,14 +144,27 @@ export class AppServerClient {
   }
   request(method: Method, params: Wire): Promise<Wire> {
     if (this.fault) return Promise.reject(this.fault);
-    const id = ++this.next;
+    const list = listMethods.has(method);
+    const timeout =
+      this.timeout ??
+      (list || method === 'config/read' || method === 'thread/read' ? 60000 : 15000);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => this.fail(new BackendError('timeout', 'Timed out waiting for ' + method)),
-        this.timeout,
-      );
-      this.pending.set(id, { method, resolve, reject, timer });
-      this.send({ method, id, params });
+      const requestParams = list ? structuredClone(params) : params;
+      const sendAttempt = (canRetry: boolean) => {
+        const id = ++this.next;
+        const timer = setTimeout(() => {
+          if (canRetry) {
+            this.pending.delete(id);
+            this.expired.add(id);
+            sendAttempt(false);
+          } else {
+            this.fail(new BackendError('timeout', 'Timed out waiting for ' + method));
+          }
+        }, timeout);
+        this.pending.set(id, { method, resolve, reject, timer });
+        this.send({ method, id, params: requestParams });
+      };
+      sendAttempt(list);
     });
   }
   async initialize() {

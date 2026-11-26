@@ -7,7 +7,7 @@ import {
   writeFileSync,
   existsSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -325,6 +325,126 @@ it('records the bounded, redacted thread hooks error in the inventory observatio
   });
   expect(report.checks.find((c) => c.name === 'turn')?.result).toBe('not_tested');
 });
+it('sends minimal exec parameters and isolates a rejected legacy output cap to the write check', async () => {
+  const original = AppServerClient.prototype.request;
+  const request = vi.spyOn(AppServerClient.prototype, 'request').mockImplementation(function (
+    this: AppServerClient,
+    method,
+    params,
+  ) {
+    if (method === 'command/exec' && basename(params.command.at(-1)).startsWith('write-'))
+      return original.call(this, method, { ...params, outputBytesCap: 4096 });
+    return original.call(this, method, params);
+  });
+  try {
+    const report = await runCapabilityProbe(root, cmd('probe-pass'));
+    const calls = request.mock.calls.filter(([method]) => method === 'command/exec');
+    expect(calls).toHaveLength(5);
+    for (const [, params] of calls)
+      expect(params).toStrictEqual({
+        command: expect.any(Array),
+        cwd: expect.any(String),
+        timeoutMs: 5000,
+        ...(process.platform !== 'win32' && { env: { LC_ALL: 'C' } }),
+      });
+    expect(report.checks.find((c) => c.name === 'write')).toMatchObject({
+      result: 'not_tested',
+      observation: expect.stringContaining(
+        'custom outputBytesCap is not supported with windows sandbox',
+      ),
+    });
+    const checks = Object.fromEntries(report.checks.map((c) => [c.name, c.result]));
+    expect(checks).toMatchObject({
+      snapshot: 'pass',
+      private: 'pass',
+      temp_exposure: 'partial',
+      network: 'partial',
+      inventory: 'pass',
+      turn: 'pass',
+      submit: 'pass',
+    });
+  } finally {
+    request.mockRestore();
+  }
+});
+
+it('recovers inventory after one list timeout and ignores the late reply on the same connection', async () => {
+  const client = new AppServerClient(
+    cmd('delayed-list'),
+    root,
+    ['--no-use-shared-service'],
+    () => {},
+    () => {},
+  );
+  try {
+    await client.initialize();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const writes = vi.spyOn(client.child.stdin, 'write');
+    const listRequests = () =>
+      writes.mock.calls
+        .map(([frame]) => JSON.parse(String(frame)))
+        .filter((r) => r.method === 'mcpServerStatus/list');
+    const result = inventory(client, root, 'fixture-thread');
+    // The peer handles these stdio requests in order. Drain the other inventory replies first.
+    await client.request('config/read', { cwd: root });
+    await vi.advanceTimersByTimeAsync(59999);
+    expect(listRequests()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await result).servers.map((s) => s.name)).toEqual(['radar']);
+    const attempts = listRequests();
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1].params).toEqual(attempts[0].params);
+    expect(attempts[1].id).not.toBe(attempts[0].id);
+    await client.request('config/read', { cwd: root });
+  } finally {
+    vi.useRealTimers();
+    await client.stop();
+  }
+});
+
+it.each([
+  ['skills/list', 60000, 2],
+  ['config/read', 60000, 1],
+  ['thread/read', 60000, 1],
+  ['thread/start', 15000, 1],
+  ['turn/start', 15000, 1],
+] as const)(
+  'times out %s after %i ms per attempt with %i send(s)',
+  async (method, timeout, attempts) => {
+    const failed = vi.fn();
+    const client = new AppServerClient(
+      cmd('timeout:' + method),
+      root,
+      ['--no-use-shared-service'],
+      () => {},
+      failed,
+    );
+    try {
+      await client.initialize();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const writes = vi.spyOn(client.child.stdin, 'write');
+      const params = {};
+      const rejected = expect(client.request(method, params)).rejects.toMatchObject({
+        kind: 'timeout',
+        message: 'Timed out waiting for ' + method,
+      });
+      Object.assign(params, { cursor: 'next-page' });
+      for (let n = 1; n <= attempts; n++) {
+        await vi.advanceTimersByTimeAsync(timeout - 1);
+        expect(writes).toHaveBeenCalledTimes(n);
+        expect(failed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(writes).toHaveBeenCalledTimes(attempts);
+      for (const [frame] of writes.mock.calls) expect(JSON.parse(String(frame)).params).toEqual({});
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+      await client.stop();
+    }
+  },
+);
 it('uses bare CLI keys for configured and status-only MCP names', () => {
   expect(
     inheritedOverrides({

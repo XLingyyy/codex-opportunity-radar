@@ -67,6 +67,7 @@ const config = Object.fromEntries(
   ),
 );
 const write = (m) => process.stdout.write(JSON.stringify(m) + '\n');
+let delayedListId;
 let initialized = false,
   ready = false,
   threadId = randomUUID(),
@@ -289,8 +290,19 @@ async function handle(message) {
     return;
   }
   if (!ready) process.exit(8);
+  if (scenario === 'timeout:' + method) return;
   switch (method) {
     case 'command/exec': {
+      if ('outputBytesCap' in params || 'disableOutputCap' in params) {
+        write({
+          id,
+          error: {
+            code: -32602,
+            message: 'custom outputBytesCap is not supported with windows sandbox',
+          },
+        });
+        break;
+      }
       if ('sandboxPolicy' in params || !Array.isArray(params.command) || params.cwd !== cwd)
         throw new Error('Invalid sandbox probe');
       const command = params.command;
@@ -343,6 +355,10 @@ async function handle(message) {
       });
       break;
     case 'mcpServerStatus/list':
+      if (scenario === 'delayed-list' && delayedListId === undefined) {
+        delayedListId = id;
+        break;
+      }
       reply({
         data: [
           ...inherited.map(mcp),
@@ -352,6 +368,10 @@ async function handle(message) {
         ],
         nextCursor: null,
       });
+      if (scenario === 'delayed-list' && delayedListId !== null) {
+        write({ id: delayedListId, error: { code: -32602, message: 'late first response' } });
+        delayedListId = null;
+      }
       break;
     case 'hooks/list':
       if ('threadId' in params && 'cwds' in params) {
