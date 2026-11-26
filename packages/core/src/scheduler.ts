@@ -181,7 +181,7 @@ export class Scheduler {
     attemptId: string,
     outcome: Extract<
       AttemptOutcome,
-      'completed' | 'failed' | 'limited' | 'blocked' | 'interrupted'
+      'completed' | 'failed' | 'limited' | 'blocked' | 'interrupted' | 'policy_violation'
     >,
     output?: Artifact,
   ) {
@@ -192,9 +192,10 @@ export class Scheduler {
     const current = mustGet(state.runs, attempt.binding.run_id);
     let artifact: Artifact | null = null;
     if (
-      attempt.cancelAt !== undefined ||
-      terminal.has(current.run.state) ||
-      current.run.state === 'paused'
+      outcome !== 'policy_violation' &&
+      (attempt.cancelAt !== undefined ||
+        terminal.has(current.run.state) ||
+        current.run.state === 'paused')
     )
       outcome = 'interrupted';
     else if (outcome === 'interrupted') outcome = 'failed';
@@ -213,7 +214,12 @@ export class Scheduler {
         throw error;
       }
     }
-    this.finish(writer, attempt, attempt.forceRequested ? 'aborted' : outcome, artifact);
+    this.finish(
+      writer,
+      attempt,
+      attempt.forceRequested && outcome !== 'policy_violation' ? 'aborted' : outcome,
+      artifact,
+    );
     this.tick();
   }
   private finish(
@@ -389,8 +395,13 @@ export class Scheduler {
                 attempt.binding.worker_id === worker.worker_id,
             )
             .at(-1);
-          if (previous?.end && ['failed', 'blocked'].includes(previous.end.outcome)) {
-            outcomes.push(previous.end.outcome);
+          if (
+            previous?.end &&
+            ['failed', 'blocked', 'policy_violation'].includes(previous.end.outcome)
+          ) {
+            outcomes.push(
+              previous.end.outcome === 'policy_violation' ? 'failed' : previous.end.outcome,
+            );
             continue;
           }
           if (!previous || previous.round < round || waitingRetry(previous)) {

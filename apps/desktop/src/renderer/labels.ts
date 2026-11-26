@@ -105,6 +105,9 @@ export const PROBE_RESULT: Record<string, { label: string; tone: Tone }> = {
 export const PROBE_NAMES: Record<string, string> = {
   schema: '协议版本一致',
   inventory: '继承配置已隔离',
+  tool_surface: '工具面已最小化',
+  temp_exposure: '%TEMP% 可读（已知）',
+  review_scope: '盲审读取范围',
   turn: '探针会话可启动',
   write: '命令写隔离',
   snapshot: '快照可读',

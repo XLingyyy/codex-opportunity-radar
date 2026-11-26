@@ -101,7 +101,7 @@ it('runs five surfers in three slots, freezes actual submissions and reveals onl
   expect(jobs()).toHaveLength(3);
   const first = jobs()[0]!;
   const ack = submit(first, 'https://forum.example/post?id=42&utm_source=synthetic');
-  submit(jobs()[1]!, 'https://forum.example/post?id=42');
+  const excluded = submit(jobs()[1]!, 'https://forum.example/post?id=42');
   finish(first);
   expect(() => submit(first)).toThrow(/stale/);
   finish(jobs()[0]!, 'failed');
@@ -120,9 +120,13 @@ it('runs five surfers in three slots, freezes actual submissions and reveals onl
   );
   expect(pair[1]!.evidence).toEqual(pair[0]!.evidence);
   expect(pair[1]!.artifacts).toEqual([]);
-  finish(pair[1]!);
-  expect(events('ReviewRevealed')).toHaveLength(0);
   finish(pair[0]!);
+  expect(events('ReviewRevealed')).toHaveLength(0);
+  const read = (id: string) => writer.submit(pair[1]!.token, 'read_evidence', { id });
+  expect(read(ack.evidence_id)).toEqual(pair[1]!.evidence[0]);
+  expect(() => read(excluded.evidence_id)).toThrow(/reference/);
+  expect(() => read(events('AttemptSettled').at(-1)!.event_id)).toThrow(/reference/);
+  finish(pair[1]!);
   expect(jobs()[0]!.input_artifacts).toHaveLength(2);
   expect(jobs()[0]!.artifacts).toHaveLength(2);
   drain();

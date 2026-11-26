@@ -42,7 +42,7 @@ it('serves only the four tools and binds the forged gateway environment to the s
       name: 'read_evidence',
       arguments: { id: ack.evidence_id },
     });
-    expect(read.structuredContent).toHaveProperty('model_proposal.excerpt', proposal.excerpt);
+    expect(read.isError).toBe(true); // A committed ACK does not add evidence to the attempt's input.
     expect(
       (await client.callTool({ name: 'submit_evidence', arguments: { ...proposal, run: 'fake' } }))
         .isError,

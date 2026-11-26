@@ -5,8 +5,12 @@ const launcher = new CodexWorkerLauncher({
   workspace: cwd,
   command: { file: process.execPath, path: file, args: [file, 'stubborn'] },
   endpoint: () => 'synthetic',
-  cwd: () => cwd,
-  report: { enabled: { research: true } },
+  report: {
+    enabled: { research: true },
+    checks: ['schema', 'inventory', 'tool_surface', 'submit', 'write', 'private', 'search'].map(
+      (name) => ({ name, result: 'pass', impact: null }),
+    ),
+  },
   settle: () => {},
 });
 process.once('message', (binding) =>

@@ -1,7 +1,7 @@
 import { rmSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { WorkspaceWriter, emptyProjection, project } from '@radar/core';
-import { evidenceAckSchema, sourceObservationSchema } from '@radar/contracts';
+import { evidenceAckSchema } from '@radar/contracts';
 
 import { binding, createWorkspace, grant, proposal } from './support.js';
 
@@ -28,9 +28,10 @@ it('recovers two exact committed ACKs and sources after reopen and lost response
   });
   expect(second.commit_seq).toBe(first.commit_seq + 1);
   expect(submit({ ...proposal, idempotency_key: 'client-2' })).toEqual(second);
-  const obs = sourceObservationSchema.parse(
-    store.submit(token, 'read_evidence', { id: first.evidence_id }),
+  expect(() => store.submit(token, 'read_evidence', { id: first.evidence_id })).toThrow(
+    /reference/,
   );
+  const obs = store.replay(project, emptyProjection()).evidence.get(first.evidence_id)!;
   expect(obs.program.observed_at).toBeNull();
   expect(obs.model_proposal.claimed_observed_at).toBe(claimed_observed_at);
   expect(obs.program.commit_seq).toBe(first.commit_seq);

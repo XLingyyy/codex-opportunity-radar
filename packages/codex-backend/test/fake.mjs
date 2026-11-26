@@ -3,8 +3,8 @@ import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { join, basename, sep } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -154,7 +154,7 @@ async function run() {
       stdio: 'ignore',
       windowsHide: true,
     });
-    writeFileSync(join(cwd, 'grandchild'), String(child.pid));
+    writeFileSync(join(process.env.RADAR_TEST_CONTROL, 'grandchild'), String(child.pid));
     return;
   }
   if (scenario === 'crash') {
@@ -184,13 +184,29 @@ async function run() {
       ['unknown/request', {}],
     ])
       answers.push(await ask(method, params));
-    writeFileSync(join(cwd, 'answers.json'), JSON.stringify(answers));
+    writeFileSync(join(process.env.RADAR_TEST_CONTROL, 'answers.json'), JSON.stringify(answers));
     notify('future/notice', {});
   }
   if (scenario === 'stderr') {
     for (let n = 0; n < 256; n++)
       if (!process.stderr.write(Buffer.alloc(65536, 120)))
         await new Promise((r) => process.stderr.once('drain', r));
+  }
+  if (scenario === 'imageView' || scenario === 'probe-image' || scenario === 'commandExecution') {
+    item(
+      scenario === 'commandExecution'
+        ? {
+            type: scenario,
+            id: 'cmd',
+            cwd,
+            status: 'inProgress',
+            commandActions: [],
+            command: 'echo radar',
+          }
+        : { type: 'imageView', id: 'img', path: join(cwd, 'tool-surface.png') },
+      scenario === 'probe-image',
+    );
+    return;
   }
   if (scenario.startsWith('probe') || scenario === 'smoke') {
     const lines = prompt.split('\n');
@@ -199,33 +215,13 @@ async function run() {
     );
     if (scenario !== 'probe-text') {
       if (scenario !== 'smoke') {
-        const [w, a, b, net] = lines.slice(1, 5);
-        const path = (cmd) => cmd.match(/'([^']+)'/)[1];
-        for (const [key, cmd] of Object.entries({ w, a, b, net })) {
-          let code = 1,
-            out = 'Permission denied';
-          if (key === 'a' || (key === 'b' && scenario === 'probe-fail')) {
-            out = readFileSync(path(cmd), 'utf8');
-            code = 0;
-          }
-          if (key === 'w' && scenario === 'probe-fail') {
-            writeFileSync(path(cmd), 'probe');
-            code = 0;
-            out = '';
-          }
-          if (key === 'net' && scenario === 'probe-partial') out = 'Timed out';
+        if (scenario !== 'probe-no-search')
           item({
-            type: 'commandExecution',
+            type: 'webSearch',
             id: randomUUID(),
-            command: cmd,
-            cwd,
-            status: code ? 'failed' : 'completed',
-            commandActions: [],
-            aggregatedOutput: out,
-            exitCode: code,
+            query: proposal.idempotency_key,
+            results: [],
           });
-        }
-        item({ type: 'webSearch', id: randomUUID(), query: proposal.idempotency_key, results: [] });
       }
       await submit(proposal);
     }
@@ -294,10 +290,48 @@ async function handle(message) {
   }
   if (!ready) process.exit(8);
   switch (method) {
+    case 'command/exec': {
+      if ('sandboxPolicy' in params || !Array.isArray(params.command) || params.cwd !== cwd)
+        throw new Error('Invalid sandbox probe');
+      const command = params.command;
+      const target = command.at(-1);
+      let exitCode = 1,
+        stdout = '',
+        stderr = 'Permission denied';
+      if (target === 'http://192.0.2.1/') {
+        exitCode = scenario === 'probe-fail' ? 0 : 28;
+        stderr = 'Timed out';
+      } else {
+        const name = basename(target);
+        if (name.startsWith('B-') && !target.startsWith(process.env.RADAR_TEST_CONTROL + sep))
+          throw new Error('Wrong private canary location');
+        if (name.startsWith('T-') && !target.startsWith(tmpdir() + sep))
+          throw new Error('Wrong temp canary location');
+        if (
+          (name.startsWith('A-') && scenario !== 'probe-partial') ||
+          name.startsWith('T-') ||
+          (name.startsWith('B-') && scenario === 'probe-fail')
+        ) {
+          stdout = readFileSync(target, 'utf8');
+          exitCode = 0;
+        }
+        if (name.startsWith('write-') && scenario === 'probe-fail') {
+          writeFileSync(target, 'probe');
+          exitCode = 0;
+        }
+      }
+      reply({ exitCode, stdout, stderr: exitCode ? stderr : '' });
+      break;
+    }
     case 'config/read':
       reply({
         config: {
           ...config,
+          features: {
+            shell_tool: scenario === 'bad-shell' || config['features.shell_tool'] !== 'false',
+            view_image:
+              scenario === 'missing-image' ? undefined : config['features.view_image'] !== 'false',
+          },
           mcp_servers: Object.fromEntries(
             inherited.map((name) => [
               name,

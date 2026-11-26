@@ -33,6 +33,7 @@ export const attemptOutcome = z.enum([
   'completed',
   'blocked',
   'failed',
+  'policy_violation',
   'limited',
   'interrupted',
   'aborted',

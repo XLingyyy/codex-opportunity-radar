@@ -12,7 +12,7 @@ import { BackendError, type FailureKind } from './protocol.js';
 
 type Options = Omit<BackendOptions, 'input'> & {
   endpoint: (workspace: string) => string;
-  cwd: (order: WorkOrder) => string;
+  cwd?: (order: WorkOrder) => string;
   report: CapabilityReport;
   settle: Scheduler['settle'];
   onError?: (binding: Binding, kind: FailureKind | Error) => void;
@@ -62,7 +62,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
         this.options.onProcess?.(b, pid);
       },
       input: () => ({
-        cwd: this.options.cwd(order),
+        cwd: this.options.cwd?.(order),
         endpoint: this.options.endpoint(binding.workspace_id),
         token,
         ephemeral: true,
@@ -77,17 +77,9 @@ export class CodexWorkerLauncher implements WorkerLauncher {
   }
   private async run(order: WorkOrder, active: Active) {
     const { binding } = order;
-    let outcome: 'completed' | 'limited' | 'failed' | 'interrupted' = 'failed';
+    let outcome: 'completed' | 'limited' | 'failed' | 'interrupted' | 'policy_violation' = 'failed';
     let output: Artifact | undefined;
     try {
-      const enabled = this.options.report.enabled;
-      const canRun =
-        binding.role === 'reviewer'
-          ? enabled?.independent_review
-          : binding.role === 'host' || binding.role === 'editor'
-            ? (enabled?.analysis ?? enabled?.research)
-            : enabled?.research;
-      if (!canRun) throw new BackendError('policy', 'Capability gate disabled this role');
       const a = await active.backend.start(binding, {
         ...order.profile,
         reasoning: order.profile.reasoning as 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra',
@@ -107,7 +99,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
           if (event.event_type === 'TurnInterrupted') outcome = 'interrupted';
           if (event.event_type === 'TurnFailed') {
             const kind = (event.payload as { kind: FailureKind }).kind;
-            outcome = kind === 'quota' ? 'limited' : 'failed';
+            outcome = kind === 'policy_violation' ? kind : kind === 'quota' ? 'limited' : 'failed';
             this.options.onError?.(binding, kind);
           }
         }
@@ -116,7 +108,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
       }
     } catch (error) {
       const kind = error instanceof BackendError ? error.kind : 'backend';
-      outcome = kind === 'quota' ? 'limited' : 'failed';
+      outcome = kind === 'policy_violation' ? kind : kind === 'quota' ? 'limited' : 'failed';
       this.options.onError?.(binding, kind);
     }
     // An exception while stopping a child is not evidence that the tree stopped.

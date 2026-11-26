@@ -1,3 +1,5 @@
+import { statSync, writeFileSync } from 'node:fs';
+import { attemptDirectory } from './sandbox.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
@@ -27,11 +29,11 @@ import {
   webMode,
   type InventoryView,
 } from './policy.js';
-import { runCapabilityProbe } from './probe.js';
+import { capabilityGates, runCapabilityProbe } from './probe.js';
 
 export type Profile = RunConfig['profiles']['surfer'];
 export interface AttemptInput {
-  cwd: string;
+  cwd?: string;
   endpoint: string;
   token: string;
   prompt: string;
@@ -39,6 +41,7 @@ export interface AttemptInput {
 }
 export interface BackendOptions {
   workspace: string;
+  workspaceRoot?: string;
   command?: Command;
   timeoutMs?: number;
   turnTimeoutMs?: number;
@@ -47,12 +50,15 @@ export interface BackendOptions {
   receiptPath?: (binding: Binding) => string;
   onProcess?: (binding: Binding, pid: number, receipt?: string) => void;
   onInventory?: (view: InventoryView) => void;
-  onPolicyVerified?: () => void;
+  onPolicyVerified?: (client: AppServerClient, cwd: string) => Promise<void> | void;
+  report?: CapabilityReport;
   // Only the local probe observes command output and canary strings.
   observeItem?: (item: Wire) => void;
 }
 class Session {
   client!: AppServerClient;
+  directory?: ReturnType<typeof attemptDirectory>;
+  violation?: string;
   events: Envelope[] = [];
   waiters = new Set<() => void>();
   terminal = false;
@@ -100,8 +106,10 @@ export class AppServerBackend implements CodexBackend {
   constructor(readonly options: BackendOptions) {
     this.options = { ...options, workspace: resolve(options.workspace) };
   }
-  probe(): Promise<CapabilityReport> {
-    return runCapabilityProbe(this.options.workspace, this.options.command);
+  async probe(): Promise<CapabilityReport> {
+    const report = await runCapabilityProbe(this.options.workspace, this.options.command);
+    this.options.report = report;
+    return report;
   }
   start(binding: Binding, profile: Profile) {
     return this.open(binding, profile);
@@ -118,11 +126,40 @@ export class AppServerBackend implements CodexBackend {
     context?: Json,
   ) {
     if (this.sessions.has(binding.attempt_id)) throw new Error('Duplicate backend attempt');
+    const marker = resolve(this.options.workspace, 'policy-violation-' + binding.role);
+    const violation = statSync(marker, { throwIfNoEntry: false });
+    const report = this.options.report;
+    const gate =
+      binding.role === 'reviewer'
+        ? 'independent_review'
+        : webMode(binding.role) === 'live'
+          ? 'research'
+          : 'analysis';
+    const passed = report?.enabled?.[gate] && capabilityGates(report.checks)[gate];
+    if (violation && !(passed && report && Date.parse(report.checked_at) > violation.mtimeMs))
+      throw new BackendError(
+        'policy_violation',
+        'Role disabled pending a successful capability probe',
+      );
+    if (report && !passed) throw new BackendError('policy', 'Capability gate disabled this role');
     const input = this.options.input(binding);
     const cmd = this.options.command ?? command();
     const s = new Session({ binding, thread_id: null, turn_id: null }, profile);
+    s.directory = attemptDirectory(
+      this.options.workspaceRoot ?? this.options.workspace,
+      binding,
+      input.cwd,
+    );
+    const cwd = s.directory.path;
     this.sessions.set(binding.attempt_id, s);
-    const cwd = resolve(input.cwd);
+    const guard = (items: Wire[]) => {
+      const item = items.find((i) => i.type === 'commandExecution' || i.type === 'imageView');
+      if (!item || s.violation) return;
+      s.violation = item.type;
+      s.emit('TurnFailed', { kind: 'policy_violation', detail: item.type });
+      void s.client.stop().catch(() => {});
+      writeFileSync(marker, item.type, { mode: 0o600 });
+    };
     let isolation: string[] = [];
     const fail = (e: BackendError) => {
       s.emit('TurnFailed', { kind: e.kind, ...(e.kind === 'crash' && { detail: e.message }) });
@@ -136,6 +173,9 @@ export class AppServerBackend implements CodexBackend {
         cwd,
         [...isolation, ...overrides],
         (method, params) => {
+          if (s.terminal) return;
+          if (method === 'item/started' || method === 'item/completed') guard([params.item]);
+          if (method === 'turn/started' || method === 'turn/completed') guard(params.turn.items);
           if (s.terminal) return;
           if (
             ![
@@ -221,7 +261,7 @@ export class AppServerBackend implements CodexBackend {
       const after = await inventory(s.client, cwd, reply.thread.id);
       this.options.onInventory?.(summarize(before, after));
       enforce(before, after, binding.role, profile.model, profile.reasoning);
-      this.options.onPolicyVerified?.();
+      await this.options.onPolicyVerified?.(s.client, cwd);
       const started = await s.client.request('turn/start', {
         threadId: reply.thread.id,
         input: [
@@ -239,6 +279,7 @@ export class AppServerBackend implements CodexBackend {
         effort: profile.reasoning,
         outputSchema: z.toJSONSchema(artifactSchema, { target: 'draft-7' }),
       });
+      guard(started.turn.items);
       if (!started.turn.id) throw new BackendError('protocol', 'Missing turn ID');
       s.attempt.turn_id = started.turn.id;
       if (!s.terminal)
@@ -253,7 +294,9 @@ export class AppServerBackend implements CodexBackend {
     } catch (e) {
       clearTimeout(s.timer);
       await s.client?.stop();
+      s.directory.close();
       this.sessions.delete(binding.attempt_id);
+      if (s.violation) throw new BackendError('policy_violation', s.violation);
       throw e;
     }
   }
@@ -366,6 +409,7 @@ export class AppServerBackend implements CodexBackend {
     const s = this.session(a);
     await s.client.stop();
     s.emit('TurnAborted');
+    s.directory?.close();
     this.sessions.delete(a.binding.attempt_id);
   }
   async inspect(a: BackendAttempt): Promise<StageState> {
@@ -395,6 +439,7 @@ export class AppServerBackend implements CodexBackend {
   ) {
     const s = this.session(previous);
     if (
+      s.violation ||
       s.continued ||
       !s.terminal ||
       !previous.thread_id ||

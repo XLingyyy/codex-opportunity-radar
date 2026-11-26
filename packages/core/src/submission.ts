@@ -11,6 +11,7 @@ import {
 } from '@radar/contracts';
 import { emptyProjection, mustGet, project, workerKey } from './projection.js';
 import { scopedKey, type EventStore } from './store.js';
+import { snapshotItem } from './research.js';
 import { publicSourceUrl } from './url.js';
 
 const types = {
@@ -49,16 +50,6 @@ export function callTool(
   const lease = view.leases.get(workerKey(binding));
   if (!isDeepStrictEqual(lease, binding)) throw new Error('Missing or stale worker lease');
   const run = mustGet(view.runs, binding.run_id);
-  const permittedStage = { surfer: 'surfing', researcher: 'launch-research' } as Partial<
-    Record<Binding['role'], Binding['stage_id']>
-  >;
-  if (
-    permittedStage[binding.role] !== binding.stage_id ||
-    run.state !== binding.stage_id ||
-    run.stages[binding.stage_id] !== 'running'
-  ) {
-    throw new Error('Tool unavailable in current stage');
-  }
   function readEvidence(id: string) {
     const obs = view.evidence.get(id);
     if (
@@ -69,8 +60,30 @@ export function callTool(
       throw new Error('Unknown evidence reference');
     return obs;
   }
-  if ('id' in args) return readEvidence(args.id);
-  if (tool === 'read_evidence') throw new Error('Invalid read arguments');
+  const stages = {
+    surfer: 'surfing',
+    researcher: 'launch-research',
+    host: 'roundtable',
+    reviewer: 'blind-review',
+    editor: 'digesting',
+  };
+  if (
+    stages[binding.role] !== binding.stage_id ||
+    run.stages[binding.stage_id] !== 'running' ||
+    run.state !== (binding.role === 'reviewer' ? 'roundtable' : binding.stage_id)
+  )
+    throw new Error('Tool unavailable in current stage');
+  if (tool === 'read_evidence' && 'id' in args) {
+    if (
+      !view.evidenceScopes.get(binding.attempt_id)?.has(args.id) ||
+      !isDeepStrictEqual(view.attemptBindings.get(binding.attempt_id), binding)
+    )
+      throw new Error('Unknown evidence reference');
+    return snapshotItem(readEvidence(args.id));
+  }
+  if (tool === 'read_evidence' || 'id' in args) throw new Error('Invalid read arguments');
+  if (binding.role !== 'surfer' && binding.role !== 'researcher')
+    throw new Error('Tool unavailable in current stage');
   const { idempotency_key, ...submission } = args;
   if ('source_url' in submission && !publicSourceUrl(submission.source_url))
     throw new Error('Source URL not allowed');

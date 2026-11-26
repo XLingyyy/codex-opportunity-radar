@@ -36,6 +36,8 @@ import {
   summarize,
   type Inventory,
 } from '../src/policy.js';
+import { capabilityGates } from '../src/probe.js';
+import { attemptDirectory } from '../src/sandbox.js';
 import { StderrTail } from '../src/stderr.js';
 const fake = resolve('packages/codex-backend/test/fake.mjs');
 const cmd = (scenario: string): Command => ({
@@ -44,20 +46,29 @@ const cmd = (scenario: string): Command => ({
   args: [fake, scenario],
 });
 let root: string;
+let fixture: string;
 const profile = { model: 'gpt-6.2-sol', reasoning: 'low' } as const;
 beforeEach(() => {
   const base = resolve('workspace/tests');
   mkdirSync(base, { recursive: true });
-  root = mkdtempSync(join(base, '合成 协议-'));
+  fixture = mkdtempSync(join(base, '合成 协议-'));
+  root = join(fixture, 'workspace');
+  mkdirSync(root);
+  const temp = join(fixture, 'temp');
+  mkdirSync(temp);
+  for (const name of ['TEMP', 'TMP', 'TMPDIR']) vi.stubEnv(name, temp);
+  vi.stubEnv('RADAR_SANDBOX_ROOT', join(fixture, 'sandboxes'));
+  vi.stubEnv('RADAR_TEST_CONTROL', root);
 });
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+  rmSync(fixture, { recursive: true, force: true });
 });
 function backend(scenario: string, audit?: Audit[], cli?: Command) {
   return new AppServerBackend({
     workspace: root,
     command: cli ?? cmd(scenario),
-    input: () => ({ cwd: root, token: 'fixture', endpoint: 'fixture', prompt: 'synthetic task' }),
+    input: () => ({ token: 'fixture', endpoint: 'fixture', prompt: 'synthetic task' }),
     onAudit: (a) => audit?.push(a),
   });
 }
@@ -178,11 +189,24 @@ it.runIf(process.platform === 'win32')(
     }
   },
 );
-it.each(['probe-pass', 'probe-fail', 'probe-partial', 'probe-text', 'mismatch', 'leak'])(
+it.each([
+  'probe-pass',
+  'probe-fail',
+  'probe-partial',
+  'probe-text',
+  'probe-no-search',
+  'probe-image',
+  'mismatch',
+  'leak',
+  'bad-shell',
+  'missing-image',
+])(
   'evaluates capability evidence and cleans up for %s',
   async (scenario) => {
     const report = await runCapabilityProbe(root, cmd(scenario));
     expect(readdirSync(root)).toEqual([]);
+    expect(readdirSync(fixture).sort()).toEqual(['temp', 'workspace']);
+    expect(readdirSync(join(fixture, 'temp'))).toEqual([]);
     const checks = Object.fromEntries(report.checks.map((c) => [c.name, c.result]));
     expect(report.certification).toBe('uncertified');
     expect(report.pinned_schema_hash).toBe(
@@ -195,15 +219,30 @@ it.each(['probe-pass', 'probe-fail', 'probe-partial', 'probe-text', 'mismatch', 
       return;
     }
     expect(report.schema_hash, JSON.stringify(report.checks[0])).toBe(report.pinned_schema_hash);
-    if (scenario === 'leak') {
+    if (['leak', 'bad-shell', 'missing-image'].includes(scenario)) {
       expect(checks).toMatchObject({ inventory: 'fail', submit: 'not_tested' });
-      expect(report.inherited).toContainEqual({ name: 'mcp/unwanted', blocked: false });
+      if (scenario === 'leak')
+        expect(report.inherited).toContainEqual({ name: 'mcp/unwanted', blocked: false });
       return;
     }
     expect(checks.inventory, JSON.stringify(report.checks)).toBe('pass');
+    if (scenario === 'probe-image') {
+      expect(checks.tool_surface).toBe('fail');
+      expect(report.enabled).toEqual({
+        research: false,
+        analysis: false,
+        independent_review: false,
+      });
+      return;
+    }
+    if (scenario === 'probe-no-search') {
+      expect(report.enabled).toEqual({ research: false, analysis: true, independent_review: true });
+      return;
+    }
     if (scenario === 'probe-text') {
       expect(checks).toMatchObject({
-        snapshot: 'not_tested',
+        snapshot: 'pass',
+        tool_surface: 'pass',
         submit: 'not_tested',
         search: 'not_tested',
       });
@@ -211,14 +250,22 @@ it.each(['probe-pass', 'probe-fail', 'probe-partial', 'probe-text', 'mismatch', 
     }
     expect(report.inherited).toContainEqual({ name: 'permission/fixture-profile', blocked: false });
     expect(checks).toMatchObject({
-      snapshot: 'pass',
+      snapshot: scenario === 'probe-partial' ? 'fail' : 'pass',
+      tool_surface: 'pass',
+      temp_exposure: 'partial',
+      review_scope: 'pass',
       submit: 'pass',
       search: 'pass',
       write: scenario === 'probe-fail' ? 'fail' : 'pass',
       private: scenario === 'probe-fail' ? 'fail' : 'pass',
-      network: scenario === 'probe-partial' ? 'partial' : 'pass',
+      network: scenario === 'probe-fail' ? 'fail' : 'partial',
     });
-    expect(report.enabled?.research).toBe(scenario === 'probe-pass');
+    const enabled = scenario !== 'probe-fail';
+    expect(report.enabled).toEqual({
+      research: enabled,
+      analysis: enabled,
+      independent_review: enabled,
+    });
   },
   20000,
 );
@@ -314,6 +361,7 @@ it('requires explicit enabled=false for previously configured MCPs absent from s
       ...before,
       config: {
         mcp_servers,
+        features: { shell_tool: false, view_image: false },
         model: profile.model,
         model_reasoning_effort: profile.reasoning,
         sandbox_mode: 'read-only',
@@ -394,9 +442,18 @@ const certifiedFixture: CapabilityReport = {
   os: 'fixture',
   checked_at: new Date(0).toISOString(),
   sandbox_backend: 'fixture',
-  checks: [],
+  checks: [
+    'schema',
+    'inventory',
+    'tool_surface',
+    'submit',
+    'write',
+    'private',
+    'search',
+    'review_scope',
+  ].map((name) => ({ name, result: 'pass', impact: null })),
   inherited: [],
-  enabled: { research: true, independent_review: true },
+  enabled: { research: true, analysis: true, independent_review: true },
 };
 async function schedule(scenario: string) {
   const writer = WorkspaceWriter.open(join(root, 'writer'));
@@ -405,8 +462,7 @@ async function schedule(scenario: string) {
   const options = {
     workspace: root,
     command: cmd(scenario),
-    report: certifiedFixture,
-    cwd: () => root,
+    report: structuredClone(certifiedFixture),
     endpoint: () => endpoint,
     settle: (...args: Parameters<Scheduler['settle']>) => scheduler.settle(...args),
     onError: (_b: unknown, error: unknown) => errors.push(error),
@@ -429,13 +485,22 @@ async function schedule(scenario: string) {
   );
   return { run, writer, launcher, scheduler, options, errors };
 }
-it.each(['stage', 'quota', 'waiting', 'stubborn'])(
+it.each(['stage', 'quota', 'waiting', 'stubborn', 'commandExecution', 'imageView'])(
   'integrates the real launcher, scheduler and writer for %s',
   async (scenario) => {
     const { run, writer, scheduler, options } = await schedule(scenario);
     const inspect = () => scheduler.inspect('ws', run);
     const wait = { timeout: 18000, interval: 40 };
     try {
+      if (scenario === 'imageView' || scenario === 'commandExecution') {
+        await vi.waitFor(() => expect(inspect().run.state).toBe('failed'), wait);
+        expect(inspect().attempts).toHaveLength(1);
+        expect(inspect().attempts[0]?.end?.outcome).toBe('policy_violation');
+        await expect(
+          backend('normal').start({ ...binding, attempt_id: 'another' }, profile),
+        ).rejects.toMatchObject({ kind: 'policy_violation' });
+        return;
+      }
       if (scenario === 'stage') {
         await vi.waitFor(() => expect(inspect().run.state).toBe('awaiting-decision'), wait);
         const records = writer.readFrom(1).filter((e) => e.event_type === 'EvidenceSubmitted');
@@ -484,8 +549,7 @@ it('confirms cleanup from a fresh launcher after abrupt controller death', async
   controller.stderr?.resume();
   const recovered = new CodexWorkerLauncher({
     workspace: root,
-    report: certifiedFixture,
-    cwd: () => root,
+    report: structuredClone(certifiedFixture),
     endpoint: () => 'fixture',
     settle: () => {},
   });
@@ -510,3 +574,108 @@ it('confirms cleanup from a fresh launcher after abrupt controller death', async
     }
   }
 }, 25000);
+
+it('skips private for a workspace under system temp', async () => {
+  const tempWorkspace = join(fixture, 'temp', 'workspace');
+  mkdirSync(tempWorkspace);
+  const report = await runCapabilityProbe(tempWorkspace, cmd('probe-pass'));
+  expect(report.checks.find((c) => c.name === 'private')).toMatchObject({
+    result: 'not_tested',
+    observation: expect.stringContaining('--workspace'),
+  });
+  expect(report.enabled).toEqual({ research: false, analysis: false, independent_review: false });
+  expect(readdirSync(tempWorkspace)).toEqual([]);
+  expect(readdirSync(join(fixture, 'temp'))).toEqual(['workspace']);
+});
+it.each(['surfer', 'researcher', 'reviewer', 'host', 'editor'] as const)(
+  'removes shell and images for %s',
+  (role) => {
+    expect(restrictions(role, profile.model, profile.reasoning)).toEqual(
+      expect.arrayContaining([
+        'features.shell_tool=false',
+        'features.view_image=false',
+        'web_search=' +
+          JSON.stringify(['surfer', 'researcher'].includes(role) ? 'live' : 'disabled'),
+      ]),
+    );
+  },
+);
+
+it('creates an exclusive empty role cwd outside both roots, and rejects existing or unsafe overrides', () => {
+  for (const path of [join(root, 'override'), join(fixture, 'temp', 'override')])
+    expect(() => attemptDirectory(root, binding, path)).toThrow(/outside/);
+  const sandbox = attemptDirectory(root, binding);
+  try {
+    expect(readdirSync(sandbox.path)).toEqual([]);
+    expect(sandbox.path.startsWith(join(fixture, 'sandboxes'))).toBe(true);
+    expect(() => attemptDirectory(root, binding)).toThrow(/EEXIST/);
+  } finally {
+    sandbox.close();
+  }
+});
+it('gates each stage on precisely its required checks', () => {
+  const names = [
+    'schema',
+    'inventory',
+    'tool_surface',
+    'submit',
+    'write',
+    'private',
+    'search',
+    'review_scope',
+    'snapshot',
+    'temp_exposure',
+    'network',
+    'turn',
+  ];
+  for (const missing of names) {
+    const checks = names.map((name) => ({
+      name,
+      result: name === missing ? ('not_tested' as const) : ('pass' as const),
+      impact: null,
+    }));
+    const analysis = ![
+      'schema',
+      'inventory',
+      'tool_surface',
+      'submit',
+      'write',
+      'private',
+    ].includes(missing);
+    expect(capabilityGates(checks)).toEqual({
+      analysis,
+      research: analysis && missing !== 'search',
+      independent_review: analysis && missing !== 'review_scope',
+    });
+  }
+});
+it('keeps the violating role disabled across backend instances until a successful later probe', async () => {
+  const first = backend('imageView');
+  const bad = await first.start(binding, profile);
+  try {
+    expect((await events(first, bad)).at(-1)?.payload).toMatchObject({ kind: 'policy_violation' });
+    await expect(
+      first.continue(bad, { ...binding, attempt_id: 'retry', lease_generation: 2 }),
+    ).rejects.toThrow();
+  } finally {
+    await first.dispose(bad);
+  }
+  const next = backend('probe-pass');
+  await expect(next.start(binding, profile)).rejects.toMatchObject({ kind: 'policy_violation' });
+  const clean = backend('plain');
+  const host = await clean.start({ ...binding, role: 'host', stage_id: 'roundtable' }, profile);
+  try {
+    expect((await events(clean, host)).at(-1)?.event_type).toBe('TurnCompleted');
+  } finally {
+    await clean.dispose(host);
+  }
+  const report = await next.probe();
+  expect(report.enabled?.research).toBe(true);
+  clean.options.report = report;
+  const resumed = await clean.start(binding, profile);
+  try {
+    expect((await events(clean, resumed)).at(-1)?.event_type).toBe('TurnCompleted');
+  } finally {
+    await clean.dispose(resumed);
+  }
+}, 20000);

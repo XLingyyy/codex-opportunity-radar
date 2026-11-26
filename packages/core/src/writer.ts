@@ -88,12 +88,12 @@ export class WorkspaceWriter implements EventStore {
     if (!binding) throw new Error('Invalid or stale attempt token');
     return callTool(this, binding, tool, args);
   }
-  async listen() {
+  async listen(socketParent = this.directory) {
     if (this.closed || this.server) throw new Error('Writer closed or already listening');
     if (process.platform === 'win32') this.endpoint = '\\\\.\\pipe\\radar-' + randomUUID();
     else {
       // mkdtemp creates a fresh 0700 directory; another workspace cannot replace its socket.
-      this.socketDir = mkdtempSync(join(this.directory, '.ipc-'));
+      this.socketDir = mkdtempSync(join(socketParent, '.ipc-'));
       this.endpoint = join(this.socketDir, 'w.sock');
       if (Buffer.byteLength(this.endpoint) > 103) throw new Error('Workspace socket path too long');
     }

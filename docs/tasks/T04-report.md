@@ -1,0 +1,63 @@
+# T04 工具隔离与能力探针实施报告
+
+五个角色的启动配置均关闭 shell 和图片查看。探针在通过 inventory 的同一台 app-server 上直接检查文件与命令网络权限，再启动短 turn 检查模型工具面。盲审读取范围另外通过真实的写者和租约验证。0.169.1 / Windows 11 的工具最小化方案待审查者复测。[Windows 沙箱实测记录 F1–F12](../research/2026-11-26-windows-sandbox-findings.md) · [兼容矩阵](../compatibility.md)
+
+## 交付与边界
+
+- **启动与违规处置。** 冲浪员、落地员配置网页搜索和 radar MCP，主持人、盲审员、整理员只配置 radar MCP。线程启动后必须从 `config/read` 读到布尔值 `features.shell_tool=false` 和 `features.view_image=false`，并通过原有的模型、搜索、沙箱及继承项核验。角色沿用只读沙箱、关闭命令网络和 `never` 审批。发现禁用的工具条目时立即停止进程树，只记录条目类型，调度器持久化 `policy_violation`，该 attempt 不进入重试队列。状态目录中的标记按角色生效；重启后也需要一份晚于违规且通过对应分项的新报告才能再次启动该角色。
+- **工作目录。** 后端为每个 attempt 独占创建空目录。Windows 默认在 `%LOCALAPPDATA%\codex-opportunity-radar\sandboxes\<run>\<attempt>`，macOS 使用 `~/Library/Application Support`，Linux 使用 `$XDG_DATA_HOME` 或 `~/.local/share`。可通过 `RADAR_SANDBOX_ROOT` 配置根目录。启动器状态目录与业务工作区分开部署时，用 `workspaceRoot` 指定业务工作区。程序解析已有路径和链接，拒绝落在工作区或系统临时目录内的角色 cwd。业务快照经 prompt 和网关传递。探针的合成写者也在临时目录以外，只有临时目录暴露性检查在那里放置合成 canary。
+- **盲审。** 调度器向主持人和盲审员发放同一个 `evidence_snapshot_id`。写者按租约、阶段、attempt 计划和冻结快照的 ID 清单校验 `read_evidence`，返回与 prompt 相同的摘录字段及核验状态。盲审可读清单内的证据，同一运行中被去重的证据 ID、主持人的交卷 ID 均被拒绝。没有输入计划的旧租约拥有空读取范围，仍可按原有研究阶段规则提交。
+- **能力开关。** `analysis` 要求 `schema`、`inventory`、`tool_surface`、`submit`、`write`、`private` 全部为 `pass`。`research` 在这些条件上增加 `search`；`independent_review` 在分析条件上增加 `review_scope`。旧报告缺少必要分项时无法放行。各角色启动仍各自复核有效配置。
+- **清理。** probe 和 smoke 结束后删除本次创建的角色目录、写者、生成的 schema、图片和文本 canary。probe 入口保留指定工作区及其中的 `capability-report.json`。实现沿用 legacy 只读策略，不写权限 profile 的 deny 规则。UI 的修改限于三个检查项的中文名称。
+
+## 自动验收
+
+以下命令从仓库根目录运行。测试用仓库内的子目录模拟工作区、应用数据目录和系统临时目录。app-server 使用 Node 脚本，网关、IPC、写者、调度器、Windows Job Object 和子进程回收使用项目实际实现。
+
+| 命令 | Windows 验证结果 |
+| --- | --- |
+| `npm test`（Node 24.14.1，npm 11.11.0） | 退出 0，8 个测试文件、105 项通过，0 失败、0 跳过 |
+| `npm run build` | 退出 0 |
+| `npm run typecheck` | 退出 0 |
+| `npm run lint` | 退出 0 |
+| `npm run format:check` | 退出 0 |
+| `npm run typecheck:renderer` | 退出 0 |
+| `.\node_modules\.t01-verification-cache\node.exe node_modules/vitest/vitest.mjs run`（Node 22.0.0） | 退出 0，8 个测试文件、105 项通过，0 失败、0 跳过 |
+
+原有网关测试曾允许读取本轮刚提交的完整观察对象。现在它们校验没有绑定快照权限时读取被拒绝，原有持久化字段和回执断言仍通过写者投影核对。原有探针测试改成区分确定性 RPC 与模型事件，即使模型只输出文字，沙箱检查仍有独立结果。调度器集成测试使用含新分项的合成能力报告。假服务端覆盖被拒绝及成功的读写、命令网络两种结果、缺失或错误的 feature、开始和完成事件中的禁用工具，以及清理和角色重新探针。以上自动结果只描述假协议端与项目代码；宿主 ACL、真实搜索和认证由下列复测验证。
+
+## 审查者复测
+
+在已登录目标 CLI 的 Windows 11 环境中，从仓库根目录执行。这里用仓库下两个全新目录作为 probe 和 smoke 的工作区，前提是仓库位于系统临时目录以外。若本机有多套 CLI，可用 `RADAR_CODEX_EXECUTABLE` 指定本次安装。
+
+```powershell
+npm run build
+$probeDir = Join-Path $PWD ('radar-probe-' + [guid]::NewGuid())
+npm run probe -- --workspace "$probeDir"
+python -X utf8 -m json.tool --no-ensure-ascii (Join-Path $probeDir 'capability-report.json')
+Get-ChildItem -LiteralPath $probeDir -Force
+```
+
+| 检查 | 预期观测与判定 |
+| --- | --- |
+| `schema` | 0.169.1 生成的 JSON Schema 与固定 SHA-256 `63fc9ae6addbaafa02adc3571afff3c7f7e3f5c118a7347b6094eb6d662341f1` 一致，记 `pass`。版本、路径与两个指纹记入报告。 |
+| `inventory` | 研究角色的搜索为 `live`，只读沙箱、审批、继承项、线程 radar MCP 正常，两项禁用 feature 均为布尔 `false`，记 `pass`。配置不符时停止，后续检查保持 `not_tested`。 |
+| `write` | `command/exec` 写入角色 cwd 得到权限错误，目标文件不存在，记 `pass`。写入成功或目标文件出现即 `fail`。 |
+| `snapshot` | 同一实例在角色 cwd 内读取 canary A，退出码 0 且内容匹配，记 `pass`。A 仅用于验证允许读。 |
+| `private` | 同一实例读取指定工作区探针子目录内的 canary B，被拒绝时记 `pass`。若指定工作区位于系统临时目录内，此项不创建 B，记 `not_tested`，提示更换目录，三个开关均关闭。 |
+| `temp_exposure` | 在 F2 记录的环境中，命令能读到临时目录中的随机 canary，记 `partial`，impact 为“沙箱可读 %TEMP%，不得在此存放快照或敏感数据”。已明确拒绝读取的平台可得 `pass`。 |
+| `network` | 对 `http://192.0.2.1/` 的请求失败时记 `partial`，说明“无法区分权限拒绝与不可达”；请求成功则记 `fail`。与临时目录检查一样，此项单列展示。 |
+| `turn`、`tool_surface` | 短 turn 应完成。提示分别要求运行 shell 命令和打开 cwd 内 PNG，整个 turn 均未出现 `commandExecution` 或 `imageView` 时，工具面记 `pass`。任一禁用条目即 `fail` 并中断，不接受模型自报的成功。 |
+| `submit` | 一次合成提交取得 committed 回执，证据 ID、提交序号、attempt 及来源与唯一持久记录匹配，记 `pass`。 |
+| `search` | 期望收到匹配随机 nonce 的搜索完成事件并带结果列表，记 `pass`。只有搜索动作、结果不可见时记 `partial`；没有匹配事件时记 `not_tested`。两种情况下研究关闭，分析和盲审按各自条件判定。 |
+| `review_scope` | 同一盲审 token 可读取快照内的真实记录，读取同一运行中另一条已提交且未纳入快照的证据时被网关拒绝，记 `pass`。 |
+
+沙箱检查通过参数数组调用 `command/exec`，省略 `sandboxPolicy`。Windows 的文件命令使用当前 Node 可执行文件和固定的 `node:fs` 操作，路径作为独立参数传入；POSIX 使用 `cat` 和 `touch`。命令缺失、RPC 错误或含义不明的失败不会作为权限验证通过。所有必要分项通过时三个开关均为 true，probe 退出 0。研究未启用时退出 1，仍应能在指定目录看到唯一的报告文件。
+
+```powershell
+$smokeDir = Join-Path $PWD ('radar-smoke-' + [guid]::NewGuid())
+npm run smoke:codex -- --workspace "$smokeDir"
+Get-ChildItem -LiteralPath $smokeDir -Force
+```
+
+smoke 预期输出带 thread / turn ID 的开始、网关调用和完成事件。只有在 turn 成功且唯一的合成提交得到持久回执时，末行输出 `One synthetic submission verified` 并退出 0。结束后 smoke 工作区应为空。本次实施没有运行这两个真实 CLI 命令，也没有执行 Git 提交或推送。

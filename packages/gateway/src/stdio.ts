@@ -15,7 +15,7 @@ const descriptions: Record<Tool, string> = {
   submit_evidence: '本地追加操作。持久保存候选证据，返回待核验回执。',
   report_gap: '本地追加操作。记录研究缺口及建议的下一轮动作。',
   request_finish: '本地追加操作。登记完成申请，阶段由编排器推进。',
-  read_evidence: '本地只读操作。按 ID 读取当前工作区和运行内已提交的证据。',
+  read_evidence: '本地只读操作。按 ID 读取本次任务绑定的证据摘录。',
 };
 const server = new Server(
   { name: 'radar-submission-gateway', version: '0.1.0' },

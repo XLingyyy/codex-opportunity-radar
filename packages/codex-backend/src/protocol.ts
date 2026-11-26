@@ -21,6 +21,7 @@ const responses = {
   'thread/resume': 'v2/ThreadResumeResponse',
   'thread/read': 'v2/ThreadReadResponse',
   'turn/start': 'v2/TurnStartResponse',
+  'command/exec': 'v2/CommandExecResponse',
   'turn/interrupt': 'v2/TurnInterruptResponse',
   'config/read': 'v2/ConfigReadResponse',
   'mcpServerStatus/list': 'v2/ListMcpServerStatusResponse',
@@ -30,7 +31,14 @@ const responses = {
 } as const;
 export type Method = keyof typeof responses;
 export type FailureKind =
-  'quota' | 'authentication' | 'protocol' | 'crash' | 'backend' | 'policy' | 'timeout';
+  | 'quota'
+  | 'authentication'
+  | 'protocol'
+  | 'crash'
+  | 'backend'
+  | 'policy'
+  | 'policy_violation'
+  | 'timeout';
 export class BackendError extends Error {
   constructor(
     readonly kind: FailureKind,

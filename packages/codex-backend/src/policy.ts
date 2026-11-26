@@ -27,6 +27,8 @@ export function restrictions(
     'approval_policy="never"',
     'sandbox_mode="read-only"',
     'features.hooks=false',
+    'features.shell_tool=false',
+    'features.view_image=false',
     'features.plugins=false',
     'features.apps=false',
     'features.multi_agent=false',
@@ -133,7 +135,11 @@ export function summarize(before: Inventory, after: Inventory): InventoryView {
   const keys = ['model', 'model_reasoning_effort', 'sandbox_mode', 'approval_policy', 'web_search'];
   return {
     inherited: [...entries].map(([name, blocked]) => ({ name, blocked })),
-    effective_config: Object.fromEntries(keys.map((k) => [k, after.config[k] ?? null])),
+    effective_config: {
+      ...Object.fromEntries(keys.map((k) => [k, after.config[k] ?? null])),
+      'features.shell_tool': after.config.features?.shell_tool ?? null,
+      'features.view_image': after.config.features?.view_image ?? null,
+    },
   };
 }
 export function enforce(
@@ -145,6 +151,8 @@ export function enforce(
 ) {
   const c = data.config;
   if (
+    c.features?.shell_tool !== false ||
+    c.features?.view_image !== false ||
     c.sandbox_mode !== 'read-only' ||
     c.approval_policy !== 'never' ||
     c.web_search !== webMode(role) ||

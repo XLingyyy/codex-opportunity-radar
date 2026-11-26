@@ -19,6 +19,8 @@ export function emptyProjection() {
     opportunities: new Map<string, Opportunity>(),
     runs: new Map<string, Run>(),
     evidence: new Map<string, SourceObservation>(),
+    evidenceScopes: new Map<string, ReadonlySet<string>>(),
+    frozenInputs: new Map<string, { evidence_snapshot_id: string; evidence_ids: string[] }>(),
     leases: new Map<string, Binding>(),
     attemptBindings: new Map<string, Binding>(),
     tasks: new Map<string, ManualTask>(),
@@ -60,6 +62,7 @@ const workerStatus: Record<AttemptOutcome, StageState> = {
   completed: 'completed',
   blocked: 'blocked',
   failed: 'failed',
+  policy_violation: 'failed',
   limited: 'paused',
   interrupted: 'paused',
   aborted: 'cancelled',
@@ -152,6 +155,13 @@ export function project(view: Projection, event: Envelope): Projection {
       updateOpportunity(view, item, event.recorded_at);
       break;
     }
+    case 'EvidenceSnapshotFrozen': {
+      view.frozenInputs.set(
+        event.stream_id,
+        eventPayloads.EvidenceSnapshotFrozen.parse(event.payload),
+      );
+      break;
+    }
     case 'AttemptStarted':
     case 'LeaseGranted': {
       const lease =
@@ -164,13 +174,22 @@ export function project(view: Projection, event: Envelope): Projection {
         throw new Error('Non-increasing lease generation');
       view.leases.set(workerKey(lease), lease);
       if (event.event_type === 'AttemptStarted') {
+        const plan = eventPayloads.AttemptStarted.parse(event.payload);
+        const frozen = view.frozenInputs.get(event.stream_id);
+        const permitted =
+          lease.role === 'surfer' && plan.evidence_snapshot_id === null
+            ? plan.evidence_ids
+            : frozen && plan.evidence_snapshot_id === frozen.evidence_snapshot_id
+              ? plan.evidence_ids.filter((id) => frozen.evidence_ids.includes(id))
+              : [];
+        view.evidenceScopes.set(lease.attempt_id, new Set(permitted));
         view.attemptBindings.set(lease.attempt_id, lease);
         const worker = run().workers.find(
           (item) => item.worker_id === lease.worker_id && lease.role === 'surfer',
         );
         if (worker) {
           worker.status = 'running';
-          worker.round = eventPayloads.AttemptStarted.parse(event.payload).round;
+          worker.round = plan.round;
         }
       }
       break;
