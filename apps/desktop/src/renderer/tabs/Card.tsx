@@ -1,0 +1,145 @@
+import { ArrowRight, Calendar, CircleAlert } from 'lucide-react';
+import type { Run } from '@radar/contracts';
+import { NUMBER_KIND } from '../labels';
+import { Chip, Empty } from '../ui';
+import type { TabId } from '../OpportunityView';
+
+type NumberRecord = NonNullable<Run['research']>['card']['numbers'][number];
+
+const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+
+function numberValue(r: NumberRecord) {
+  if (r.kind === 'unavailable') return null;
+  const unit = r.unit.replace(/\/.*$/, '') === '%' ? '%' : ` ${r.unit.replace(/\/.*$/, '')}`;
+  if (r.interval) return `${fmt(r.interval[0])}–${fmt(r.interval[1])}${unit}`;
+  if (r.estimate !== null) return `${fmt(r.estimate)}${unit}`;
+  return null;
+}
+
+function numberNote(r: NumberRecord) {
+  if (r.kind === 'unavailable') return `缺少：${r.missing_inputs.join('、')}`;
+  if (r.kind === 'scenario' && r.assumptions.length)
+    return `基于假设（${r.assumptions.map((a) => a.source).join('、')}）`;
+  const parts: string[] = [];
+  if (r.evidence_refs.length) parts.push(`依据 ${r.evidence_refs.join(', ')}`);
+  if (r.limitations.length) parts.push(r.limitations.join('；'));
+  if (r.kind === 'empirical_estimate' && r.sample.eligible_completed_trials)
+    parts.push(`样本 ${r.sample.successes ?? '?'} / ${r.sample.eligible_completed_trials}`);
+  return parts.join(' · ');
+}
+
+export function NumberTile({ record }: { record: NumberRecord }) {
+  const kind = NUMBER_KIND[record.kind] ?? NUMBER_KIND.unavailable!;
+  const value = numberValue(record);
+  return (
+    <div className={`number${record.kind === 'unavailable' ? ' number-unavailable' : ''}`}>
+      <span className="kind">
+        <Chip tone={kind.tone} dashed={record.kind === 'unavailable'}>
+          {kind.label}
+        </Chip>
+      </span>
+      <div className="value">
+        {record.metric}
+        <span className="muted"> | </span>
+        {value ? <span className="num">{value}</span> : <span className="unknown">无法估计</span>}
+      </div>
+      <div className="sub">{numberNote(record)}</div>
+    </div>
+  );
+}
+
+export function CardTab({
+  run,
+  title,
+  canApprove,
+  onDecision,
+  onTab,
+}: {
+  run: Run;
+  title: string;
+  canApprove: boolean;
+  onDecision: (a: 'approve' | 'pause' | 'abandon') => void;
+  onTab: (t: TabId) => void;
+}) {
+  const card = run.research?.card;
+  if (!card) return <Empty>机会卡还没有生成。整理阶段完成后会出现在这里。</Empty>;
+  const passed = card.score >= card.recommendation_threshold;
+
+  return (
+    <article className="report">
+      <section>
+        <h2>{title}</h2>
+        <div className="chips">
+          <Chip tone="green">证据等级 {card.grade}</Chip>
+          <Chip tone="gray">
+            总分 <span className="num">{card.score} / 100</span> · {card.score_band}
+          </Chip>
+          <Chip tone={passed ? 'green' : 'amber'}>
+            {passed ? '达到推荐线' : '未达推荐线'} {card.recommendation_threshold}
+          </Chip>
+        </div>
+      </section>
+      <section>
+        <h3>一句话</h3>
+        <p className="lead">{card.summary}</p>
+      </section>
+      <section>
+        <h3>关键数字</h3>
+        <div className="numbers">
+          {card.numbers.map((n, i) => (
+            <NumberTile key={i} record={n} />
+          ))}
+        </div>
+      </section>
+      <section>
+        <h3>时间窗口信号</h3>
+        <ul className="signals">
+          {card.signals.map((s, i) => (
+            <li key={i}>
+              <Calendar size={18} />
+              {s}
+            </li>
+          ))}
+          <li>
+            <Calendar size={18} />
+            下次复查：{card.next_review}
+          </li>
+        </ul>
+      </section>
+      <section>
+        <h3>最关键的缺口与最便宜的验证</h3>
+        <div className="notice notice-amber">
+          <CircleAlert size={18} />
+          <div>
+            {card.gap}验证方式：{card.cheapest_test}
+          </div>
+        </div>
+      </section>
+      <footer className="report-foot">
+        {card.launch_plan ? (
+          <button className="link" onClick={() => onTab('launch')}>
+            落地方案：已生成，点击查看 <ArrowRight size={16} />
+          </button>
+        ) : (
+          <span className="muted" style={{ marginRight: 'auto' }}>
+            落地方案：尚未生成
+          </span>
+        )}
+        <button className="btn" onClick={() => onDecision('pause')}>
+          暂停
+        </button>
+        <button className="btn" onClick={() => onDecision('abandon')}>
+          放弃
+        </button>
+        <button
+          className="btn btn-primary"
+          disabled={!canApprove}
+          title={canApprove ? undefined : '流水线走到“决策”阶段后才能批准'}
+          onClick={() => onDecision('approve')}
+        >
+          批准试验…
+        </button>
+      </footer>
+    </article>
+  );
+}
