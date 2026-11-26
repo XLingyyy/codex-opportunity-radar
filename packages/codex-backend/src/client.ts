@@ -50,6 +50,7 @@ export class AppServerClient {
     receipt?: string,
     scratch = cwd,
     private readonly role?: Binding['role'],
+    private readonly variant?: Binding['variant'],
   ) {
     this.child = launch(
       cmd,
@@ -125,7 +126,7 @@ export class AppServerClient {
         serverRequest(method, msg);
         return;
       }
-      if (this.role) guardThreadItems(this.role, method, msg.params);
+      if (this.role) guardThreadItems(this.role, method, msg.params, this.variant);
       if (notification(method, msg)) this.receive(method, msg.params);
       else this.audit({ action: 'ignored', method: method.slice(0, 128) });
       return;
@@ -140,7 +141,8 @@ export class AppServerClient {
     if (this.expired.delete(msg.id)) return;
     const p = this.pending.get(msg.id);
     if (!p) throw new Error('Unexpected response');
-    if (this.role && 'result' in msg) guardThreadItems(this.role, p.method, msg.result);
+    if (this.role && 'result' in msg)
+      guardThreadItems(this.role, p.method, msg.result, this.variant);
     const result = 'result' in msg ? response(p.method, msg.result) : null;
     this.pending.delete(msg.id);
     clearTimeout(p.timer);

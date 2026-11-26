@@ -1,3 +1,4 @@
+import { rolePrompt, loadRules } from '@radar/core';
 import { CodexWorkerLauncher } from '@radar/codex-backend';
 // This controller is killed by its parent after the fake server has spawned a grandchild.
 const [cwd, file] = process.argv.slice(2);
@@ -15,10 +16,17 @@ const launcher = new CodexWorkerLauncher({
   },
   settle: () => {},
 });
-process.once('message', (binding) =>
+process.once('message', (binding) => {
+  const { prompt_version, schema_version, rules_version } = rolePrompt(
+    binding,
+    loadRules().rules_version,
+  );
   launcher.start({
     binding,
+    prompt_version,
+    schema_version,
+    rules_version,
     token: 'synthetic',
     profile: { model: 'gpt-6.2-sol', reasoning: 'low' },
-  }),
-);
+  });
+});

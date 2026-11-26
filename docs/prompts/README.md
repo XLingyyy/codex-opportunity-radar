@@ -1,19 +1,19 @@
-# 角色提示词与输出契约（T05a 草稿）
+# 角色提示词与输出契约（T05a）
 
-状态：草稿，等待用户确认。确认后写成 `docs/tasks/T05a-*.md` 交给 Codex 实现。
+角色正文和默认规则随 core 包发布。
 
 | 文件 | 内容 |
 | --- | --- |
-| [`roles/common-boundaries.md`](roles/common-boundaries.md) | 公共段落：§2 硬边界、§3 不可信数据 |
-| [`roles/common-output.md`](roles/common-output.md) | 公共段落：§6.0 输出规则 |
-| [`roles/surfer.md`](roles/surfer.md) | 冲浪员 |
-| [`roles/host.md`](roles/host.md) | 主持人 |
-| [`roles/reviewer.md`](roles/reviewer.md) | 审查员 |
-| [`roles/editor.md`](roles/editor.md) | 整理员 |
-| [`roles/researcher-d1.md`](roles/researcher-d1.md) | 落地员 D1：公开调研（联网） |
-| [`roles/researcher-d2.md`](roles/researcher-d2.md) | 落地员 D2：单位经济整理（不联网） |
+| [`prompts/common-boundaries.md`](../../packages/core/prompts/common-boundaries.md) | 公共段落：§2 硬边界、§3 不可信数据 |
+| [`prompts/common-output.md`](../../packages/core/prompts/common-output.md) | 公共段落：§6.0 输出规则 |
+| [`prompts/surfer.md`](../../packages/core/prompts/surfer.md) | 冲浪员 |
+| [`prompts/host.md`](../../packages/core/prompts/host.md) | 主持人 |
+| [`prompts/reviewer.md`](../../packages/core/prompts/reviewer.md) | 审查员 |
+| [`prompts/editor.md`](../../packages/core/prompts/editor.md) | 整理员 |
+| [`prompts/researcher-d1.md`](../../packages/core/prompts/researcher-d1.md) | 落地员 D1：公开调研（联网） |
+| [`prompts/researcher-d2.md`](../../packages/core/prompts/researcher-d2.md) | 落地员 D2：单位经济整理（不联网） |
 | [`schemas.md`](schemas.md) | 每个角色的输出 schema、白名单公式、程序校验 |
-| [`rules-default-v1.json`](rules-default-v1.json) | 默认规则：八项评分维度与分档、等级、推荐门槛、合规检查、证据等级、成本假设 |
+| [`rules/default-v1.json`](../../packages/core/rules/default-v1.json) | 默认规则：八项评分维度与分档、等级、推荐门槛、合规检查、证据等级、成本假设 |
 
 ## 1. 提示词怎样送给模型
 
@@ -26,8 +26,8 @@ turn/start.outputSchema             ← 本角色的 JSON Schema
 
 - 角色提示词是可信文本，**不拼接任何外部内容**（审阅 P4）。`{{...}}` 占位符只能填程序生成的版本号。
 - 外部内容只出现在工作单 JSON 中，且整体 JSON 编码，摘录里的引号、换行、伪造的标签都无法跳出数据结构。工作单顶层写明哪些字段是不可信数据。
-- 运行时把角色文件中的 `<!-- @include <文件名> -->` 替换为对应公共段落的全文，拼成完整提示词。实现时，提示词文件随包发布（例如 `packages/roles/prompts/*.md`），`docs/prompts/roles/` 是它们的设计稿；两者保持一致，由测试检查。
-- `prompt_version`、`schema_version`、`rules_version` 分别取拼接后的提示词、生成的 JSON Schema、规则文件内容的 SHA-256 前 16 位，写入 `AttemptStarted`。
+- 运行时把角色文件中的 `<!-- @include <文件名> -->` 替换为对应公共段落的全文，拼成完整提示词。提示词的唯一来源为 `packages/core/prompts/`。
+- `prompt_version`、`schema_version`、`rules_version` 使用展开后的提示词、规范化 JSON Schema 和规范化规则 JSON 的 SHA-256 前 16 位。规则版本带规则名称前缀，三个版本均写入 `AttemptStarted`。
 
 ## 2. 每个角色的工具与联网
 
@@ -40,7 +40,7 @@ turn/start.outputSchema             ← 本角色的 JSON Schema
 | 落地员 D1 | 是 | 是 | 是 | 否 | 机会卡引用 + 本 attempt 提交 |
 | 落地员 D2 | **否** | 否 | 否 | 否 | 机会卡与 D1 引用 |
 
-网关按角色拒绝不在表中的工具调用（现在网关对所有角色开放四个工具，需要收紧）。D2 与 D1 同为 `researcher` 角色，所以 `webMode` 要按“角色 + 模式”决定，D2 的有效配置必须是 `web_search="disabled"`，能力检查同样要覆盖这一组合。
+网关按角色拒绝不在表中的工具调用。D2 与 D1 同为 `researcher` 角色，所以 `webMode` 按角色和变体决定，D2 的有效配置必须是 `web_search="disabled"`，能力检查同样要覆盖这一组合。
 
 ## 3. 本次纳入与不纳入
 

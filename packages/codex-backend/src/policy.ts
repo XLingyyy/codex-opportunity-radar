@@ -14,12 +14,17 @@ export type Inventory = {
   profiles: Wire[];
 };
 export type InventoryView = Pick<CapabilityReport, 'inherited' | 'effective_config'>;
-export function webMode(role: Binding['role']) {
-  return role === 'surfer' || role === 'researcher' ? 'live' : 'disabled';
+export function webMode(role: Binding['role'], variant?: Binding['variant']) {
+  return role === 'surfer' || (role === 'researcher' && variant === 'd1') ? 'live' : 'disabled';
 }
 // Inspect only the discriminants of pinned v2 ThreadItem carriers before schema
 // validation. A new item type must disable the role even if AJV cannot decode it.
-export function guardThreadItems(role: Binding['role'], method: string, payload: Wire) {
+export function guardThreadItems(
+  role: Binding['role'],
+  method: string,
+  payload: Wire,
+  variant?: Binding['variant'],
+) {
   function check(item: Wire) {
     switch (item?.type) {
       case 'userMessage':
@@ -28,7 +33,7 @@ export function guardThreadItems(role: Binding['role'], method: string, payload:
       case 'plan':
         return;
       case 'webSearch':
-        if (webMode(role) === 'live') return;
+        if (webMode(role, variant) === 'live') return;
         break;
       case 'mcpToolCall':
         if (item.server === 'radar' && gatewayTools.includes(item.tool)) return;
@@ -66,6 +71,7 @@ export function restrictions(
   model: string,
   reasoning: string,
   skillPaths: string[] = [],
+  variant?: Binding['variant'],
 ) {
   const values = [
     'approval_policy="never"',
@@ -78,7 +84,7 @@ export function restrictions(
     'features.multi_agent=false',
     'model=' + JSON.stringify(model),
     'model_reasoning_effort=' + JSON.stringify(reasoning),
-    'web_search=' + JSON.stringify(webMode(role)),
+    'web_search=' + JSON.stringify(webMode(role, variant)),
   ];
   if (skillPaths.length)
     values.push(
@@ -192,6 +198,7 @@ export function enforce(
   role: Binding['role'],
   model: string,
   effort: string,
+  variant?: Binding['variant'],
 ) {
   const c = data.config;
   if (
@@ -199,7 +206,7 @@ export function enforce(
     c.features?.view_image !== false ||
     c.sandbox_mode !== 'read-only' ||
     c.approval_policy !== 'never' ||
-    c.web_search !== webMode(role) ||
+    c.web_search !== webMode(role, variant) ||
     c.model !== model ||
     c.model_reasoning_effort !== effort
   )

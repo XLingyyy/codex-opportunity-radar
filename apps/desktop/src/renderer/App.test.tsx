@@ -12,7 +12,8 @@ describe('renderer with the synthetic mock API', () => {
     render(<App />);
     expect(await screen.findByRole('heading', { name: '独立开发者产品演示短片' })).toBeTruthy();
     expect(screen.getByText('宠物店节日海报')).toBeTruthy();
-    const pipeline = screen.getByRole('list', { name: '流水线进度' });
+    // The opportunity header renders before its run data arrives.
+    const pipeline = await screen.findByRole('list', { name: '流水线进度' });
     expect(within(pipeline).getByText('独立盲审')).toBeTruthy();
     expect(await screen.findByText('覆盖情况')).toBeTruthy();
   });

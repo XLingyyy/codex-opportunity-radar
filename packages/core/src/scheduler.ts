@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
-  artifactSchema,
+  formulas,
+  surferSlice,
+  type CapabilityReport,
+  type Rules,
   eventPayloads,
   newRun,
   runConfigSchema,
@@ -28,12 +31,52 @@ import {
   evaluateRound,
   researchEvidence,
   snapshotItem,
+  snapshotMatches,
 } from './research.js';
 import { mustGet, workerKey, type Projection } from './projection.js';
 
+import { rolePrompt, loadRules } from './prompts.js';
+import { questions, registeredClaims, scopedLaunchIds, type Results } from './role-data.js';
+import { validateOutput } from './validation.js';
 type Stage = Binding['stage_id'];
+export const workOrderUntrustedFields = Object.freeze([
+  'subject',
+  'evidence[*].excerpt',
+  'evidence[*].context',
+  'evidence[*].locator',
+  'evidence[*].source_url',
+  'evidence[*].model_proposal',
+  'evidence[*].model_proposal.proposed_claim',
+  'artifacts',
+  'previous_attempt',
+  'claims',
+  'conflicts',
+  'review',
+  'card',
+  'd1',
+  'questions[*].question',
+  'gaps',
+]);
 export interface WorkOrder extends AttemptPlan {
   subject?: { topic: string } | { opportunity_id: string };
+  untrusted_fields: string[];
+  mode: 'deep_dive' | 'discovery';
+  limits: { active_ms: number; run_ms: number; max_rounds: number };
+  slice?: ReturnType<typeof surferSlice>;
+  rules?: Rules;
+  cost_assumptions?: Rules['cost_assumptions'];
+  claims?: ReturnType<typeof registeredClaims>;
+  conflicts?: NonNullable<Results['host']>['output']['conflicts'];
+  analysis?: {
+    coverage: ScheduledRun['run']['coverage'];
+    assessments: ReturnType<typeof snapshotItem>['assessment'][];
+  };
+  review?: NonNullable<Results['review']>['output'];
+  card?: Results['card'];
+  questions?: ReturnType<typeof questions>;
+  d1?: Results['d1'];
+  formulas?: { formula_id: string; inputs: readonly string[] }[];
+  user_params?: never[];
   binding: Binding;
   token: string;
   evidence: ReturnType<typeof snapshotItem>[];
@@ -45,6 +88,7 @@ export interface WorkOrder extends AttemptPlan {
 export interface WorkerLauncher {
   // A terminal notification to settle() certifies that the owned turn has stopped.
   /** 'limited' certifies no process was started. */
+  readonly reviewCapability?: CapabilityReport['enabled'];
   start(order: WorkOrder): void | 'limited';
   requestCancel(binding: Binding): void;
   forceStopTree(binding: Binding): boolean;
@@ -136,7 +180,9 @@ export class Scheduler {
     const run = newRun(randomUUID(), config, new Date().toISOString());
     if (config.mode === 'deep_dive')
       mustGet(this.view(writer).view.opportunities, config.opportunity_id);
+    const initial_rules = loadRules(writer.directory);
     emit(writer, run.run_id, 'RunScheduled', {
+      initial_rules,
       workspace_id: workspace,
       run,
       tick: this.now(),
@@ -183,7 +229,7 @@ export class Scheduler {
       AttemptOutcome,
       'completed' | 'failed' | 'limited' | 'blocked' | 'interrupted' | 'policy_violation'
     >,
-    output?: Artifact,
+    output?: unknown,
   ) {
     const writer = this.writer(workspace);
     const state = this.view(writer);
@@ -199,19 +245,42 @@ export class Scheduler {
     )
       outcome = 'interrupted';
     else if (outcome === 'interrupted') outcome = 'failed';
-    if (outcome === 'completed' && attempt.binding.stage_id !== 'surfing') {
-      try {
-        artifact = artifactSchema.parse(output);
-        for (const ref of artifact.evidence_refs)
-          if (!attempt.evidence_ids.includes(ref)) throw new Error('Evidence outside stage input');
-      } catch (error) {
+    if (outcome === 'completed') {
+      const b = attempt.binding,
+        results = mustGet(state.view.results, b.run_id);
+      const allowed = new Set(b.role === 'surfer' ? [] : attempt.evidence_ids);
+      if (b.role === 'surfer' || b.variant === 'd1')
+        for (const e of state.view.evidence.values())
+          if (e.program.attempt_id === attemptId && e.program.run_id === b.run_id)
+            allowed.add(e.program.evidence_id);
+      const validated = validateOutput(output, {
+        binding: b,
+        results,
+        rules: results.pin!.rules,
+        mode: current.run.config.mode,
+        evidence: [...allowed].map((id) => snapshotItem(mustGet(state.view.evidence, id))),
+      });
+      emit(writer, b.run_id, 'OutputValidated', {
+        attempt_id: attemptId,
+        role: b.role,
+        ...(b.variant && { variant: b.variant }),
+        schema_version: attempt.schema_version,
+        output_hash: contentHash(output ?? null),
+        checks: validated.checks,
+      });
+      artifact = validated.artifact;
+      if (!artifact) {
         const retried = current.attempts.some(
-          (prior) =>
-            prior.binding.stage_id === attempt.binding.stage_id && prior.end?.outcome === 'invalid',
+          (p) =>
+            p.binding.worker_id === b.worker_id &&
+            p.binding.stage_id === b.stage_id &&
+            p.binding.variant === b.variant &&
+            p.round === attempt.round &&
+            p.end?.outcome === 'invalid',
         );
         this.finish(writer, attempt, retried ? 'failed' : 'invalid');
         this.tick();
-        throw error;
+        throw new Error(validated.checks[0]!.detail);
       }
     }
     this.finish(
@@ -260,6 +329,7 @@ export class Scheduler {
         for (const { writer, state } of entries) {
           for (const current of state.runs.values()) {
             if (
+              this.pinRules(writer, state, current) ||
               this.supervise(writer, current) ||
               this.advance(writer, state, current, limited, occupied)
             ) {
@@ -281,6 +351,16 @@ export class Scheduler {
     } finally {
       this.pumping = false;
     }
+  }
+  private pinRules(writer: WorkspaceWriter, state: View, current: ScheduledRun) {
+    const { plan, run } = current;
+    if (
+      mustGet(state.view.results, run.run_id).pin ||
+      (!plan.initial_rules && terminal.has(run.state))
+    )
+      return false;
+    emit(writer, run.run_id, 'RulesPinned', plan.initial_rules ?? loadRules(writer.directory));
+    return true;
   }
   private cancelRun(writer: WorkspaceWriter, current: ScheduledRun, reason: string) {
     const evidence = researchEvidence(current.run.run_id, this.view(writer).view.evidence.values());
@@ -474,10 +554,6 @@ export class Scheduler {
     if (run.state === 'digesting' || run.state === 'launch-research') {
       if (run.stages[run.state] === 'running')
         return this.stage(writer, current, run.state, schedule);
-      if (run.state === 'digesting' && current.snapshot?.evidence_ids.length === 0) {
-        change(writer, current, 'launch-research', 'skipped', 'launch-research');
-        return true;
-      }
       const next = run.state === 'digesting' ? 'launch-research' : 'awaiting-decision';
       change(writer, current, next, 'running', next);
       return true;
@@ -493,9 +569,24 @@ export class Scheduler {
     const previous = current.attempts
       .filter((attempt) => attempt.binding.stage_id === stage)
       .at(-1);
-    if (!previous || waitingRetry(previous)) return schedule(stage, roles[stage], 1);
+    if (!previous || waitingRetry(previous))
+      return schedule(
+        stage,
+        previous?.binding.worker_id ??
+          (stage === 'launch-research' ? 'researcher-d1' : roles[stage]),
+        1,
+      );
     if (!previous.end) return false;
     const success = previous.end.outcome === 'completed';
+    const a = previous.end.artifact;
+    if (
+      success &&
+      stage === 'launch-research' &&
+      a?.role === 'researcher' &&
+      a.variant === 'd1' &&
+      a.output.status === 'completed'
+    )
+      return schedule(stage, 'researcher-d2', 1);
     change(
       writer,
       current,
@@ -519,16 +610,24 @@ export class Scheduler {
       run_id: current.run.run_id,
       stage_id: stage,
       role,
+      ...(role === 'researcher' && {
+        variant: worker === 'researcher-d2' ? ('d2' as const) : ('d1' as const),
+      }),
       worker_id: worker,
       attempt_id: randomUUID(),
       lease_generation: 1,
     };
     binding.lease_generation = (view.leases.get(workerKey(binding))?.lease_generation ?? 0) + 1;
+    const results = mustGet(view.results, current.run.run_id);
+    const pin = results.pin!;
+    const instructions = rolePrompt(binding, pin.rules_version);
     const inputs: Stage[] =
       stage === 'digesting'
         ? ['roundtable', 'blind-review']
         : stage === 'launch-research'
-          ? ['digesting']
+          ? binding.variant === 'd2'
+            ? ['digesting', 'launch-research']
+            : ['digesting']
           : [];
     const plan: AttemptPlan = {
       thread_id: randomUUID(),
@@ -536,15 +635,24 @@ export class Scheduler {
       round,
       tick: this.now(),
       profile: current.run.config.profiles[role],
-      prompt_version: 'v1',
-      schema_version: 'v1',
-      rules_version: 'L0-v1',
+      prompt_version: instructions.prompt_version,
+      schema_version: instructions.schema_version,
+      rules_version: pin.rules_version,
+      ...(role === 'reviewer' && {
+        review_mode: this.launcher.reviewCapability?.independent_review
+          ? 'independent'
+          : 'ordinary',
+      }),
       evidence_snapshot_id: current.snapshot?.evidence_snapshot_id ?? null,
       evidence_ids:
-        current.snapshot?.evidence_ids ??
-        researchEvidence(current.run.run_id, view.evidence.values()).map(
-          (item) => item.program.evidence_id,
-        ),
+        role === 'researcher'
+          ? scopedLaunchIds(
+              results,
+              binding.variant,
+              current.run.evidence.map((e) => e.evidence_id),
+            )
+          : (current.snapshot?.evidence_ids ??
+            current.run.evidence.map((item) => item.evidence_id)),
       gaps: stage === 'surfing' ? (current.rounds.at(-1)?.gaps ?? []) : [],
       input_artifacts: current.attempts
         .filter(
@@ -554,14 +662,60 @@ export class Scheduler {
         .map((attempt) => attempt.end!.resultId),
     };
     const evidence = plan.evidence_ids.map((id) => snapshotItem(mustGet(view.evidence, id)));
-    if (current.snapshot && contentHash(evidence) !== current.snapshot.content_hash)
+    if (
+      current.snapshot &&
+      !snapshotMatches(
+        current.snapshot.evidence_ids.map((id) => snapshotItem(mustGet(view.evidence, id))),
+        current.snapshot.content_hash,
+        !current.plan.initial_rules,
+      )
+    )
       throw new Error('Evidence snapshot hash mismatch');
     const artifacts = current.attempts.flatMap((attempt) =>
       attempt.end?.artifact && plan.input_artifacts.includes(attempt.end.resultId)
         ? [attempt.end.artifact]
         : [],
     );
-    const order = {
+    const limits = {
+      active_ms: Math.max(0, current.plan.active_ms - activeTime(current.attempts, plan.tick)),
+      run_ms: Math.max(0, current.plan.deadline_ms - (plan.tick - current.plan.tick)),
+      max_rounds: current.run.config.max_rounds,
+    };
+    const order: Omit<WorkOrder, 'token'> = {
+      limits,
+      mode: current.run.config.mode,
+      untrusted_fields: [...workOrderUntrustedFields],
+      ...(role === 'surfer' && {
+        slice: surferSlice(
+          current.run.workers.findIndex((w) => w.worker_id === worker),
+          current.run.workers.length,
+        ),
+      }),
+      ...((role === 'reviewer' || role === 'editor') && {
+        rules: pin.rules,
+        cost_assumptions: pin.rules.cost_assumptions,
+      }),
+      ...(role === 'editor' && {
+        claims: registeredClaims(results.host),
+        conflicts: results.host?.output.conflicts.map((x) => ({
+          ...x,
+          a: results.host!.result + '-' + x.a,
+          b: results.host!.result + '-' + x.b,
+        })),
+        review: results.review?.output,
+        analysis: {
+          coverage: current.run.coverage,
+          assessments: evidence.map((e) => e.assessment),
+        },
+      }),
+      ...(role === 'researcher' && { card: results.card }),
+      ...(binding.variant === 'd1' && { questions: questions(results.card) }),
+      ...(binding.variant === 'd2' && {
+        d1: results.d1,
+        formulas: Object.entries(formulas).map(([formula_id, inputs]) => ({ formula_id, inputs })),
+        user_params: [],
+        cost_assumptions: pin.rules.cost_assumptions,
+      }),
       ...plan,
       subject:
         current.run.config.mode === 'discovery'
@@ -571,11 +725,8 @@ export class Scheduler {
       evidence,
       artifacts,
       absent_workers: stage === 'roundtable' ? current.snapshot!.absent_workers : [],
-      remaining_active_ms: Math.max(
-        0,
-        current.plan.active_ms - activeTime(current.attempts, plan.tick),
-      ),
-      remaining_run_ms: Math.max(0, current.plan.deadline_ms - (plan.tick - current.plan.tick)),
+      remaining_active_ms: limits.active_ms,
+      remaining_run_ms: limits.run_ms,
     };
     const token = writer.grant(binding, plan);
     let launchStatus: void | 'limited';

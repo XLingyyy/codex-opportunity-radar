@@ -25,7 +25,7 @@ export class WorkspaceWriter implements EventStore {
   private socketDir?: string;
   private closed = false;
   private constructor(
-    private readonly directory: string,
+    readonly directory: string,
     private readonly store: JsonlEventStore,
   ) {}
   static open(directory: string) {

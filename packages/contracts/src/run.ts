@@ -1,5 +1,6 @@
 import { runSchema, type Run } from './api.js';
 import type { RunConfig } from './domain.js';
+import { assignment } from './slices.js';
 const zero = { sources: 0, channels: 0, buyers: 0, counterevidence: 0 };
 export function newRun(run_id: string, config: RunConfig, started_at: string): Run {
   return runSchema.parse({
@@ -25,7 +26,7 @@ export function newRun(run_id: string, config: RunConfig, started_at: string): R
     workers: Array.from({ length: config.surfers }, (_, i) => ({
       worker_id: 'surfer-' + (i + 1),
       model: config.profiles.surfer.model,
-      assignment: '待分工',
+      assignment: assignment(i, config.surfers),
       status: 'pending',
       round: 0,
       coverage: zero,

@@ -6,6 +6,7 @@ export function contentHash(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 // The snapshot is reconstructed from immutable submissions in their commit order.
+import { intakeAssessment } from './assessment.js';
 export function snapshotItem(item: SourceObservation) {
   const { source_url, excerpt, locator, language } = item.model_proposal;
   return {
@@ -14,6 +15,18 @@ export function snapshotItem(item: SourceObservation) {
     excerpt,
     locator,
     language,
+    context: item.model_proposal.context ?? null,
+    domain: new URL(source_url).hostname,
+    channel: item.model_proposal.source_channel ?? null,
+    model_proposal: {
+      proposed_type: item.model_proposal.proposed_type,
+      proposed_claim: item.model_proposal.proposed_claim ?? null,
+      claimed_published_at: item.model_proposal.claimed_published_at ?? null,
+      claimed_observed_at: item.model_proposal.claimed_observed_at ?? null,
+    },
+    published_at: item.program.published_at,
+    observed_at: item.program.observed_at,
+    assessment: intakeAssessment(item.program.evidence_id),
     verification_status: 'pending' as const,
   };
 }
@@ -34,6 +47,26 @@ export function researchEvidence(runId: string, observations: Iterable<SourceObs
     if (!unique.has(url)) unique.set(url, item);
   }
   return [...unique.values()];
+}
+export function snapshotMatches(
+  items: ReturnType<typeof snapshotItem>[],
+  expected: string,
+  legacy: boolean,
+) {
+  if (contentHash(items) === expected) return true;
+  return (
+    legacy &&
+    contentHash(
+      items.map(({ evidence_id, source_url, excerpt, locator, language, verification_status }) => ({
+        evidence_id,
+        source_url,
+        excerpt,
+        locator,
+        language,
+        verification_status,
+      })),
+    ) === expected
+  );
 }
 export function measureCoverage(
   evidence: SourceObservation[],

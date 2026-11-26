@@ -1,0 +1,250 @@
+import {
+  type Artifact,
+  type EditorCard,
+  type HostOutput,
+  type ReviewerOutput,
+  type LaunchResearchD1,
+  type LaunchEconomicsD2,
+  type Rules,
+  type Run,
+  type Binding,
+} from '@radar/contracts';
+import { computeMetrics } from './metrics.js';
+export interface Results {
+  pin?: { rules: Rules; rules_version: string };
+  snapshot?: { id: string; at: string };
+  host?: { output: HostOutput; result: string };
+  review?: { output: ReviewerOutput; at: string; mode: 'ordinary' | 'independent' };
+  revealed?: boolean;
+  card?: EditorCard;
+  d1?: LaunchResearchD1;
+  d2?: LaunchEconomicsD2;
+}
+export function register(
+  results: Results,
+  artifact: Artifact,
+  result: string,
+  at: string,
+  mode: 'ordinary' | 'independent',
+) {
+  switch (artifact.role) {
+    case 'surfer':
+      break;
+    case 'host':
+      results.host = { output: artifact.output, result };
+      break;
+    case 'reviewer':
+      results.review = { output: artifact.output, at, mode };
+      break;
+    case 'editor':
+      results.card = artifact.output;
+      break;
+    case 'researcher':
+      if (artifact.variant === 'd1') results.d1 = artifact.output;
+      else results.d2 = artifact.output;
+  }
+}
+export function registeredClaims(host?: Results['host']) {
+  return (host?.output.claims ?? []).map((c) => ({
+    ...c,
+    claim_id: host!.result + '-' + c.local_id,
+  }));
+}
+export function questions(card?: EditorCard) {
+  return [
+    ...(card?.raw_materials ?? []).map((m, i) => ({
+      question_id: 'Q-M' + (i + 1),
+      question: m.item + ' 从哪里获取，有什么使用限制',
+    })),
+    { question_id: 'Q-A1', question: '有哪些获客渠道？' },
+    { question_id: 'Q-W1', question: '交付流程是什么？' },
+    { question_id: 'Q-P1', question: '有哪些平台规则？' },
+  ];
+}
+export function walkObjects(value: unknown, visit: (obj: Record<string, unknown>) => void) {
+  if (!value || typeof value !== 'object') return;
+  if (!Array.isArray(value)) visit(value as Record<string, unknown>);
+  Object.values(value).forEach((v) => walkObjects(v, visit));
+}
+export function scopedLaunchIds(
+  results: Results,
+  variant: Binding['variant'],
+  available: string[],
+) {
+  const ids = new Set<string>(),
+    claims = new Map(registeredClaims(results.host).map((c) => [c.claim_id, c]));
+  function collect(obj: Record<string, unknown>) {
+    for (const key of ['basis', 'evidence_refs', 'claims', 'evidence_id']) {
+      const refs = obj[key];
+      for (const id of Array.isArray(refs) ? refs : [refs]) {
+        if (typeof id !== 'string') continue;
+        if (available.includes(id)) ids.add(id);
+        const claim = claims.get(id);
+        if (claim)
+          for (const ref of [...claim.support, ...claim.opposition])
+            if (available.includes(ref)) ids.add(ref);
+      }
+    }
+  }
+  walkObjects(results.card, collect);
+  if (variant === 'd2') walkObjects(results.d1, collect);
+  return [...ids];
+}
+function compareTopics(claims: ReturnType<typeof registeredClaims>, review: ReviewerOutput) {
+  const aligned = new Set<string>();
+  const comparison = review.questions.flatMap((q) => {
+    const matched = claims.filter(
+      (c) => c.topic === q.topic || (q.topic === 'payment_evidence' && c.topic === 'price'),
+    );
+    if (!matched.length)
+      return [
+        {
+          topic: q.topic as string,
+          host: '主持人未提出对应主张',
+          reviewer: q.judgment,
+          differs: true,
+        },
+      ];
+    return matched.map((c) => {
+      aligned.add(c.claim_id);
+      return {
+        topic: q.topic,
+        host: c.statement,
+        reviewer: q.judgment,
+        differs: c.status !== q.status || c.statement !== q.judgment,
+      };
+    });
+  });
+  for (const c of claims)
+    if (!aligned.has(c.claim_id))
+      comparison.push({
+        topic: c.topic,
+        host: c.statement,
+        reviewer: '审查员未提交对应话题',
+        differs: true,
+      });
+  return comparison;
+}
+type Research = NonNullable<Run['research']>;
+export function projectResearch(run: Run, r: Results): Research | null {
+  if (!r.snapshot || !r.pin || !r.review) return null;
+  const { rules } = r.pin,
+    claims = registeredClaims(r.host),
+    editor = r.card,
+    review = r.review;
+  const metrics = r.d2 ? computeMetrics(r.d2) : [],
+    hourly = metrics.find((m) => m.metric === 'hourly_return_v1');
+  const lower = hourly?.interval?.[0] ?? hourly?.estimate,
+    reference = rules.cost_assumptions.find(
+      (a) => a.assumption_id === 'reference_hourly_labor' && a.unit === 'fen_per_hour',
+    )?.value;
+  const hourlyTier =
+    lower === undefined || lower === null || !reference || reference <= 0
+      ? null
+      : lower <= 0
+        ? 0
+        : lower < reference
+          ? 1
+          : lower < 2 * reference
+            ? 2
+            : 3;
+  const scored: NonNullable<Research['card']['dimensions']> = {};
+  for (const [name, dim] of Object.entries(rules.dimensions)) {
+    const judgment =
+      name === 'hourly_return'
+        ? {
+            tier: hourlyTier,
+            basis: hourly?.evidence_refs ?? [],
+            reason: '按单位人工小时收益情景下界与参考时薪定档',
+          }
+        : editor?.dimensions[name as keyof EditorCard['dimensions']];
+    const tier = dim.tiers.find((t) => t.tier === judgment?.tier);
+    scored[name] = {
+      tier: tier?.tier ?? null,
+      points: tier?.points ?? 0,
+      basis: judgment?.basis ?? [],
+      reason: judgment?.reason ?? '等待整理',
+    };
+  }
+  const unknown = Object.keys(scored).filter((k) => scored[k]!.tier === null),
+    score = Object.values(scored).reduce((s, d) => s + d.points, 0);
+  const grade = rules.grades.find((g) => score >= g.min_score)!.grade;
+  const recommendable =
+    !!editor &&
+    r.revealed === true &&
+    review?.mode === 'independent' &&
+    review.output.verdict === 'supports_action' &&
+    score >= rules.recommendation.min_score &&
+    editor.evidence_level.level >= rules.recommendation.min_evidence_level &&
+    Object.values(editor.veto).every((v) => v.result === 'pass');
+  const formal = (local: string) => r.host!.result + '-' + local;
+  return {
+    snapshot_id: r.snapshot.id,
+    frozen_at: r.snapshot.at,
+    host_model: run.config.profiles.host.model,
+    claims: claims.map(({ claim_id, local_id, ...proposed }) => ({
+      program: { claim_id, snapshot_id: r.snapshot!.id, taxonomy_version: 'v1' },
+      proposed,
+    })),
+    claim_totals: {
+      corroborated: claims.filter((c) => c.status === 'corroborated').length,
+      inferred: claims.filter((c) => c.status === 'inferred').length,
+      disputed: claims.filter((c) => c.status === 'disputed').length,
+    },
+    conflicts: (r.host?.output.conflicts ?? []).map((c) => ({
+      claim_id: formal(c.a),
+      other_id: formal(c.b),
+      relation: c.relation,
+      resolution: (c.resolution + ' · ' + c.note).slice(0, 4096),
+    })),
+    follow_ups: r.host?.output.follow_ups.map((f) => ({ ...f, claim: formal(f.claim) })),
+    review: {
+      mode: review.mode,
+      submitted_at: review.at,
+      revealed: !!r.revealed,
+      comparison: r.revealed ? compareTopics(claims, review.output) : [],
+    },
+    card: {
+      summary: editor?.summary ?? '等待整理',
+      grade,
+      score,
+      score_band: grade.slice(0, 480) + ' 档 · ' + unknown.length + ' 项未知',
+      unknown_dimensions: unknown,
+      recommendable,
+      dimensions: scored,
+      recommendation_threshold: rules.recommendation.min_score,
+      numbers: editor?.numbers ?? [],
+      signals: editor?.timing.signals.map((s) => s.signal) ?? [],
+      next_review: (editor?.timing.next_review_condition.trim() || '等待整理').slice(0, 512),
+      gap: editor?.key_gap ?? '等待整理',
+      cheapest_test: editor?.cheapest_test.action ?? '等待整理',
+      ...(editor && {
+        payer: editor.payer,
+        offering: editor.offering,
+        transaction_event: editor.transaction_event,
+        dissent: editor.dissent,
+        veto: editor.veto,
+        evidence_level: editor.evidence_level,
+        raw_materials: editor.raw_materials,
+        timing: editor.timing,
+        cheapest_test_details: editor.cheapest_test,
+        other_candidates: editor.other_candidates,
+      }),
+      launch_plan: r.d1
+        ? r.d1.status === 'not_run_insufficient_evidence'
+          ? '因证据不足未运行'
+          : '公开调研已完成，记录了' +
+            r.d1.acquisition_channels.length +
+            '个获客渠道和' +
+            r.d1.workflow.length +
+            '个交付步骤。' +
+            (r.d2
+              ? r.d2.status === 'completed'
+                ? '单位经济已整理。'
+                : '单位经济缺少输入。'
+              : '等待单位经济整理。')
+        : null,
+      ...(r.d1 && { launch: { d1: r.d1, d2: r.d2 ?? null, metrics } }),
+    },
+  };
+}

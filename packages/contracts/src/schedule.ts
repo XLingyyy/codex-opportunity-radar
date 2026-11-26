@@ -8,13 +8,18 @@ import {
   note,
   refs,
   runState,
+  role,
+  variant,
   surfResult,
 } from './domain.js';
 import { runSchema } from './api.js';
 
+import { roleArtifactSchema } from './roles/index.js';
+import { rulesSchema } from './roles/rules.js';
+const pinned = z.strictObject({ rules_version: id, rules: rulesSchema });
 const tick = count;
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
-export const artifactSchema = z.strictObject({ summary: note, evidence_refs: refs });
+const legacyArtifactSchema = z.strictObject({ summary: note, evidence_refs: refs });
 export const attemptPlan = z.strictObject({
   thread_id: id,
   turn_id: id,
@@ -24,6 +29,7 @@ export const attemptPlan = z.strictObject({
   input_artifacts: z.array(id),
   gaps: z.array(note),
   evidence_ids: z.array(id),
+  review_mode: z.enum(['ordinary', 'independent']).optional(),
   profile: z.strictObject({ model: label, reasoning: label }),
   prompt_version: id,
   schema_version: id,
@@ -46,7 +52,20 @@ export const scheduleEvents = {
     pid: count.min(1),
     nonce: z.uuid().optional(),
   }),
+  RulesPinned: pinned,
+  OutputValidated: z.strictObject({
+    attempt_id: id,
+    role,
+    variant: variant.optional(),
+    schema_version: id,
+    output_hash: digest,
+    checks: z
+      .array(z.strictObject({ name: label, passed: z.boolean(), detail: note }))
+      .min(1)
+      .max(5),
+  }),
   RunScheduled: z.strictObject({
+    initial_rules: pinned.optional(),
     workspace_id: id,
     run: runSchema,
     tick,
@@ -62,7 +81,7 @@ export const scheduleEvents = {
     attempt_id: id,
     outcome: attemptOutcome,
     tick,
-    artifact: artifactSchema.nullable(),
+    artifact: roleArtifactSchema.nullable(),
     content_hash: digest.nullable(),
   }),
   RoundEvaluated: z.strictObject({
@@ -85,5 +104,13 @@ export const scheduleEvents = {
   QueueResumed: z.strictObject({}),
 };
 export type AttemptPlan = z.infer<typeof attemptPlan>;
-export type Artifact = z.infer<typeof artifactSchema>;
+export type Artifact = z.infer<typeof roleArtifactSchema>;
+const legacySettled = scheduleEvents.AttemptSettled.extend({
+  artifact: legacyArtifactSchema.nullable(),
+});
+export function readSettlement(version: number, body: unknown) {
+  if (version === 1) return { ...legacySettled.parse(body), artifact: null };
+  if (version === 2) return scheduleEvents.AttemptSettled.parse(body);
+  throw new Error('Unsupported settlement version');
+}
 export type AttemptOutcome = z.infer<typeof attemptOutcome>;

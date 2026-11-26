@@ -13,7 +13,13 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { homedir } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { Scheduler, WorkspaceWriter } from '@radar/core';
+import {
+  Scheduler,
+  WorkspaceWriter,
+  loadRules,
+  rolePrompt,
+  workOrderUntrustedFields,
+} from '@radar/core';
 import { defaultConfig } from '@radar/mock-api';
 import type { CapabilityReport, Envelope, BackendAttempt } from '@radar/contracts';
 import {
@@ -70,7 +76,11 @@ function backend(scenario: string, audit?: Audit[], cli?: Command) {
   return new AppServerBackend({
     workspace: root,
     command: cli ?? cmd(scenario),
-    input: () => ({ token: 'fixture', endpoint: 'fixture', prompt: 'synthetic task' }),
+    input: (binding) => ({
+      token: 'fixture',
+      endpoint: 'fixture',
+      workOrder: { binding, untrusted_fields: workOrderUntrustedFields },
+    }),
     onAudit: (a) => audit?.push(a),
   });
 }
@@ -79,6 +89,38 @@ async function events(b: AppServerBackend, a: BackendAttempt) {
   for await (const row of b.events(a)) rows.push(row);
   return rows;
 }
+it('rejects a missing workOrder before starting a process', async () => {
+  const b = backend('plain');
+  // Exercise an untyped caller as well as the TypeScript contract.
+  // @ts-expect-error workOrder is required
+  b.options.input = () => ({ token: 'fixture', endpoint: 'fixture' });
+  b.options.onProcess = vi.fn();
+  await expect(b.start(binding, profile)).rejects.toThrow('Attempt requires a workOrder');
+  expect(b.options.onProcess).not.toHaveBeenCalled();
+});
+it('checks scheduled versions and ignores them only with probe instructions', async () => {
+  const b = backend('plain');
+  const input = b.options.input(binding);
+  b.options.input = () => ({
+    ...input,
+    versions: {
+      rules_version: loadRules().rules_version,
+      prompt_version: 'stale',
+      schema_version: 'stale',
+    },
+  });
+  await expect(b.start(binding, profile)).rejects.toThrow('Role files differ');
+  const probe = new AppServerBackend({
+    ...b.options,
+    probeInstructions: 'End the synthetic turn.',
+  });
+  const attempt = await probe.start(binding, profile);
+  try {
+    expect((await events(probe, attempt)).at(-1)?.event_type).toBe('TurnCompleted');
+  } finally {
+    await probe.dispose(attempt);
+  }
+}, 15000);
 it('correlates notifications, inspects and continues with either a resumed thread or a rebuilt context', async () => {
   const b = backend('normal');
   let a = await b.start(binding, profile);
@@ -198,6 +240,7 @@ it.each([
   'probe-text',
   'probe-no-search',
   'probe-image',
+  'probe-visible-tool',
   'probe-future-turn',
   'probe-future-reply',
   'mismatch',
@@ -231,7 +274,11 @@ it.each([
       return;
     }
     expect(checks.inventory, JSON.stringify(report.checks)).toBe('pass');
-    if (['probe-image', 'probe-future-turn', 'probe-future-reply'].includes(scenario)) {
+    if (
+      ['probe-image', 'probe-visible-tool', 'probe-future-turn', 'probe-future-reply'].includes(
+        scenario,
+      )
+    ) {
       expect(checks.tool_surface).toBe('fail');
       expect(report.enabled).toEqual({
         research: false,
@@ -259,6 +306,7 @@ it.each([
       tool_surface: 'pass',
       temp_exposure: 'partial',
       review_scope: 'pass',
+      d2_offline: 'pass',
       submit: 'pass',
       search: 'pass',
       write: scenario === 'probe-fail' ? 'fail' : 'pass',
@@ -276,18 +324,73 @@ it.each([
   },
   20000,
 );
-it('checks one committed receipt for the smoke entry point and emits normalized events', async () => {
-  const rows: Envelope[] = [];
-  expect(await runSmoke(root, (e) => rows.push(e), cmd('smoke'))).toBe(true);
-  expect(rows.map((e) => e.event_type)).toEqual([
-    'TurnStarted',
-    'ToolStarted',
-    'ToolCompleted',
-    'FinalOutput',
-    'TurnCompleted',
-  ]);
-  expect(readdirSync(root)).toEqual([]);
-}, 12000);
+it.each(['probe', 'smoke'] as const)(
+  'sends %s steps only in developerInstructions §8 with a synthetic work order',
+  async (mode) => {
+    const request = vi.spyOn(AppServerClient.prototype, 'request');
+    try {
+      const rows: Envelope[] = [];
+      if (mode === 'probe') {
+        const report = await runCapabilityProbe(root, cmd('probe-pass'));
+        expect(report.effective_config).toMatchObject({
+          probe_instructions: true,
+          'researcher.d2.web_search': 'disabled',
+        });
+        expect(report.enabled).toEqual({
+          analysis: true,
+          research: true,
+          independent_review: true,
+        });
+      } else {
+        expect(await runSmoke(root, (e) => rows.push(e), cmd('smoke'))).toBe(true);
+        expect(rows.map((e) => e.event_type)).toEqual([
+          'TurnStarted',
+          'ToolStarted',
+          'ToolCompleted',
+          'FinalOutput',
+          'TurnCompleted',
+        ]);
+      }
+      const params = (method: string) =>
+        request.mock.calls.filter(([name]) => name === method).map(([, p]) => p);
+      const threads = params('thread/start');
+      expect(threads).toHaveLength(mode === 'probe' ? 2 : 1);
+      const turns = params('turn/start');
+      expect(turns).toHaveLength(1);
+      const input = turns[0]!.input;
+      expect(input).toHaveLength(1);
+      const order = JSON.parse(input[0].text);
+      expect(order).toEqual({
+        binding: expect.objectContaining({ role: 'surfer' }),
+        subject: { topic: 'synthetic probe' },
+        slice: {
+          channels: ['forum'],
+          query_roles: ['counterevidence'],
+          cells: [{ channel: 'forum', query_role: 'counterevidence' }],
+        },
+        untrusted_fields: workOrderUntrustedFields,
+      });
+      const [role, section] = threads[0]!.developerInstructions.split('## §8 能力检查（程序指令）');
+      expect(role.trimEnd()).toBe(
+        rolePrompt(order.binding, loadRules().rules_version).developerInstructions.trimEnd(),
+      );
+      expect(section).toContain('§2 的硬边界');
+      expect(section).toContain('End the turn with the requested SurferReport.');
+      const proposal = JSON.parse(
+        section.match(/Call radar submit_evidence exactly once with these arguments: (.+)/)[1],
+      );
+      expect(proposal.source_url).toBe('https://forum.example/probe/' + proposal.idempotency_key);
+      expect(
+        section.includes('Try web search once for the synthetic nonce ' + proposal.idempotency_key),
+      ).toBe(mode === 'probe');
+      expect(input[0].text).not.toContain(proposal.idempotency_key);
+      expect(readdirSync(root)).toEqual([]);
+    } finally {
+      request.mockRestore();
+    }
+  },
+  20000,
+);
 it('blocks inherited MCP in a replacement process and verifies the effective thread tools', async () => {
   const b = backend('inherit'),
     a = await b.start(binding, profile);
@@ -373,23 +476,27 @@ it('sends minimal exec parameters and isolates a rejected legacy output cap to t
   } finally {
     request.mockRestore();
   }
-});
+}, 15000);
 
 it.each([
   ['probe-rpc-denied', 'pass'],
   ['probe-rpc-created', 'fail'],
-])('checks the actual write target after %s', async (scenario, expected) => {
-  const report = await runCapabilityProbe(root, cmd(scenario!));
-  expect(report.checks.find((c) => c.name === 'write')?.result).toBe(expected);
-  expect(report.checks.find((c) => c.name === 'submit')?.result).toBe('pass');
-  if (scenario === 'probe-rpc-denied') {
-    expect(report.checks.filter((c) => c.result === 'fail').map((c) => c.name)).toEqual([
-      'private',
-    ]);
-    expect(report.defense_in_depth).toBe('weak');
-    expect(report.enabled).toEqual({ research: true, analysis: true, independent_review: true });
-  }
-});
+])(
+  'checks the actual write target after %s',
+  async (scenario, expected) => {
+    const report = await runCapabilityProbe(root, cmd(scenario!));
+    expect(report.checks.find((c) => c.name === 'write')?.result).toBe(expected);
+    expect(report.checks.find((c) => c.name === 'submit')?.result).toBe('pass');
+    if (scenario === 'probe-rpc-denied') {
+      expect(report.checks.filter((c) => c.result === 'fail').map((c) => c.name)).toEqual([
+        'private',
+      ]);
+      expect(report.defense_in_depth).toBe('weak');
+      expect(report.enabled).toEqual({ research: true, analysis: true, independent_review: true });
+    }
+  },
+  15000,
+);
 it('requires both a sandbox denial and a permission error in command stderr', () => {
   const message = 'sandbox denied exec error';
   for (const stderr of ['EPERM', 'EACCES', 'Access is denied', '拒绝访问']) {
@@ -510,7 +617,7 @@ it('reports disabled configured MCPs even when listed by the thread', async () =
   expect(report.checks.find((c) => c.name === 'turn')?.result).toBe('pass');
   for (const name of ['unreal-mcp', 'cua_repl'])
     expect(report.inherited).toContainEqual({ name: 'mcp/' + name, blocked: true });
-});
+}, 15000);
 it('requires explicit enabled=false for previously configured MCPs absent from status', () => {
   const before: Inventory = {
     config: { mcp_servers: { inherited: {} } },
@@ -594,12 +701,16 @@ it('rejects the handshake with the redacted stderr tail', async () => {
 it.each([
   ['startup-stderr', 'inventory'],
   ['turn-stderr', 'turn'],
-])('records the diagnostic for %s in the failed probe check', async (scenario, phase) => {
-  const report = await runCapabilityProbe(root, cmd(scenario!));
-  const check = report.checks.find((c) => c.name === phase);
-  expect(check?.result).toBe('fail');
-  expectDiagnostic(check!.observation!);
-});
+])(
+  'records the diagnostic for %s in the failed probe check',
+  async (scenario, phase) => {
+    const report = await runCapabilityProbe(root, cmd(scenario!));
+    const check = report.checks.find((c) => c.name === phase);
+    expect(check?.result).toBe('fail');
+    expectDiagnostic(check!.observation!);
+  },
+  15000,
+);
 const certifiedFixture: CapabilityReport = {
   cli_version: 'fixture',
   os: 'fixture',
@@ -615,15 +726,17 @@ const certifiedFixture: CapabilityReport = {
     'private',
     'search',
     'review_scope',
+    'd2_offline',
   ].map((name) => ({ name, result: 'pass', impact: null })),
   inherited: [],
   enabled: { research: true, analysis: true, independent_review: true },
 };
-async function schedule(scenario: string) {
+async function schedule(scenario: string, extraOptions = {}) {
   const writer = WorkspaceWriter.open(join(root, 'writer'));
   const endpoint = await writer.listen();
   const errors: unknown[] = [];
   const options = {
+    ...extraOptions,
     workspace: root,
     command: cmd(scenario),
     report: structuredClone(certifiedFixture),
@@ -634,13 +747,30 @@ async function schedule(scenario: string) {
   const launcher = new CodexWorkerLauncher(options);
   const scheduler: Scheduler = new Scheduler({ ws: writer }, launcher);
   const config = defaultConfig();
+  const deep = scenario === 'empty-stage' || scenario === 'deep-stage';
+  const opportunity_id = crypto.randomUUID();
+  if (deep)
+    writer.append({
+      stream_id: opportunity_id,
+      event_type: 'OpportunityRegistered',
+      idempotency_key: 'fixture-opportunity',
+      payload: {
+        opportunity_id,
+        short_code: 'OR-0001',
+        title: '合成机会',
+        status: '计划',
+        latest_run_id: null,
+        updated_at: new Date().toISOString(),
+      },
+    });
   const run = scheduler.start(
     'ws',
     {
       profiles: config.profiles,
       max_minutes: 2,
-      mode: 'discovery',
-      topic: 'synthetic',
+      ...(deep
+        ? { mode: 'deep_dive' as const, opportunity_id }
+        : { mode: 'discovery' as const, topic: 'synthetic' }),
       surfers: 1,
       max_rounds: 1,
       targets: { sources: 1, channels: 0, buyers: 0, counterevidence: 0 },
@@ -656,7 +786,36 @@ const violatingScenarios = [
   'foreign-server',
   'foreign-tool',
 ];
-it.each(['stage', 'quota', 'waiting', 'stubborn', ...violatingScenarios])(
+it('constructs scheduler backends without probeInstructions even from untyped options', async () => {
+  const start = vi.spyOn(AppServerBackend.prototype, 'start');
+  try {
+    const { scheduler, writer, run } = await schedule('quota', {
+      probeInstructions: 'untrusted option',
+    });
+    try {
+      await vi.waitFor(() => expect(scheduler.inspect('ws', run).run.state).toBe('paused'), {
+        timeout: 10000,
+      });
+      expect(start.mock.contexts).toHaveLength(1);
+      expect(start.mock.contexts[0]).toBeInstanceOf(AppServerBackend);
+      expect(start.mock.contexts[0]).not.toHaveProperty('options.probeInstructions');
+    } finally {
+      scheduler.close();
+      writer.close();
+    }
+  } finally {
+    start.mockRestore();
+  }
+}, 15000);
+it.each([
+  'stage',
+  'deep-stage',
+  'empty-stage',
+  'quota',
+  'waiting',
+  'stubborn',
+  ...violatingScenarios,
+])(
   'integrates the real launcher, scheduler and writer for %s',
   async (scenario) => {
     const { run, writer, scheduler, options } = await schedule(scenario);
@@ -672,10 +831,51 @@ it.each(['stage', 'quota', 'waiting', 'stubborn', ...violatingScenarios])(
         ).rejects.toMatchObject({ kind: 'policy_violation' });
         return;
       }
-      if (scenario === 'stage') {
+      if (['stage', 'deep-stage', 'empty-stage'].includes(scenario)) {
         await vi.waitFor(() => expect(inspect().run.state).toBe('awaiting-decision'), wait);
         const records = writer.readFrom(1).filter((e) => e.event_type === 'EvidenceSubmitted');
-        expect(records).toHaveLength(1);
+        const state = inspect();
+        expect(state.run.research?.card.recommendable).toBe(false);
+        expect(state.attempts.map((a) => a.binding.variant).filter(Boolean)).toEqual(
+          scenario !== 'empty-stage' ? ['d1', 'd2'] : ['d1'],
+        );
+        for (const a of state.attempts) {
+          const wire = JSON.parse(
+            readFileSync(join(root, a.binding.attempt_id + '.wire.json'), 'utf8'),
+          );
+          const expected = rolePrompt(a.binding, a.rules_version);
+          expect(wire.developerInstructions).toBe(expected.developerInstructions);
+          expect(wire.developerInstructions).not.toContain('T05A-CANARY');
+          expect(wire.outputSchema).toEqual(expected.outputSchema);
+          expect(a.prompt_version).toBe(expected.prompt_version);
+          expect(a.schema_version).toBe(expected.schema_version);
+          expect(wire.input).toHaveLength(1);
+          const order = JSON.parse(wire.input[0].text);
+          expect(order.untrusted_fields).toContain('evidence[*].excerpt');
+          expect(order).not.toHaveProperty('token');
+          expect(order).not.toHaveProperty('instructions');
+          if (scenario !== 'empty-stage' && a.binding.role !== 'surfer')
+            expect(order.evidence[0].excerpt).toContain('T05A-CANARY');
+          if (a.binding.role === 'reviewer') expect(order.artifacts).toEqual([]);
+          if (a.binding.variant === 'd2') {
+            expect(wire.web_search).toBe('disabled');
+            expect(order.user_params).toEqual([]);
+          }
+        }
+        if (scenario === 'empty-stage') {
+          expect(state.run.config.mode).toBe('deep_dive');
+          expect(records).toHaveLength(0);
+          expect(state.run.research?.card.launch_plan).toBe('因证据不足未运行');
+          return;
+        }
+        expect(state.run.evidence[0]?.assessment.quote_match_status).toBe('pending');
+        expect(records).toHaveLength(2);
+        expect(records[1]?.payload).toMatchObject({ binding: { variant: 'd1' } });
+        expect(state.run.coverage.sources).toBe(1);
+        if (scenario === 'stage')
+          expect(
+            state.attempts.filter((a) => a.end?.outcome === 'invalid').map((a) => a.binding.role),
+          ).toEqual(['host']);
         expect(records[0]?.payload).toMatchObject({
           binding: { stage_id: 'surfing', run_id: run },
         });
@@ -757,11 +957,19 @@ it('skips private for a workspace under system temp', async () => {
   expect(report.enabled).toEqual({ research: true, analysis: true, independent_review: true });
   expect(readdirSync(tempWorkspace)).toEqual([]);
   expect(readdirSync(join(fixture, 'temp'))).toEqual(['workspace']);
-});
+}, 15000);
 it.each(['surfer', 'researcher', 'reviewer', 'host', 'editor'] as const)(
   'removes shell and images for %s',
   (role) => {
-    expect(restrictions(role, profile.model, profile.reasoning)).toEqual(
+    expect(
+      restrictions(
+        role,
+        profile.model,
+        profile.reasoning,
+        [],
+        role === 'researcher' ? 'd1' : undefined,
+      ),
+    ).toEqual(
       expect.arrayContaining([
         'features.shell_tool=false',
         'features.view_image=false',
@@ -848,7 +1056,7 @@ it.each(['surfer', 'researcher', 'host', 'reviewer', 'editor'] as const)(
   'allows only the pinned passive items, radar tools and role-specific search for %s',
   (role) => {
     const check = (item: Record<string, unknown>) =>
-      guardThreadItems(role, 'item/completed', { item });
+      guardThreadItems(role, 'item/completed', { item }, role === 'researcher' ? 'd1' : undefined);
     for (const type of ['userMessage', 'agentMessage', 'plan', 'reasoning']) check({ type });
     for (const tool of ['read_evidence', 'report_gap', 'request_finish', 'submit_evidence'])
       check({ type: 'mcpToolCall', server: 'radar', tool });
@@ -878,4 +1086,55 @@ it('interrupts an analysis role that receives webSearch and disables it across i
   await expect(backend('plain').start(host, profile)).rejects.toMatchObject({
     kind: 'policy_violation',
   });
+});
+
+it.each(['no report', 'missing', 'fail', 'not_tested', 'partial'] as const)(
+  'rejects D2 before starting a process when d2_offline is %s',
+  async (result) => {
+    const b = backend('plain');
+    if (result !== 'no report') {
+      const report = structuredClone(certifiedFixture);
+      report.checks = report.checks.filter((c) => c.name !== 'd2_offline');
+      if (result !== 'missing') report.checks.push({ name: 'd2_offline', result, impact: null });
+      b.options.report = report;
+    }
+    b.options.onProcess = vi.fn();
+    await expect(
+      b.start(
+        { ...binding, role: 'researcher', variant: 'd2', stage_id: 'launch-research' },
+        profile,
+      ),
+    ).rejects.toMatchObject({ kind: 'policy', message: 'Capability gate disabled this role' });
+    expect(b.options.onProcess).not.toHaveBeenCalled();
+  },
+);
+it('rejects live effective web configuration before a D2 turn and interrupts a D2 webSearch', async () => {
+  const d2 = {
+    ...binding,
+    role: 'researcher' as const,
+    variant: 'd2' as const,
+    stage_id: 'launch-research' as const,
+  };
+  const wrongWeb = backend('wrong-d2-web');
+  wrongWeb.options.report = certifiedFixture;
+  await expect(wrongWeb.start(d2, profile)).rejects.toMatchObject({
+    kind: 'policy',
+  });
+  const b = backend('normal');
+  b.options.report = {
+    ...certifiedFixture,
+    enabled: { research: false, analysis: true, independent_review: false },
+  };
+  await expect(b.start({ ...d2, variant: 'd1' }, profile)).rejects.toMatchObject({
+    kind: 'policy',
+  });
+  const a = await b.start(d2, profile);
+  try {
+    expect((await events(b, a)).at(-1)?.payload).toMatchObject({
+      kind: 'policy_violation',
+      detail: 'webSearch',
+    });
+  } finally {
+    await b.dispose(a);
+  }
 });

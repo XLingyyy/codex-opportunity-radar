@@ -8,7 +8,9 @@ import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { roleFixture, injection } from '../../core/test/role-fixtures.mjs';
 const [scenario, ...args] = process.argv.slice(2);
+const pipeline = ['stage', 'deep-stage', 'empty-stage'].includes(scenario);
 if (args.includes('--version')) {
   console.log('codex-cli 0.169.1');
   process.exit(0);
@@ -74,7 +76,9 @@ let initialized = false,
   turnId,
   status = 'inProgress',
   gateway,
-  prompt;
+  prompt,
+  developerInstructions,
+  outputSchema;
 const notify = (method, params) => write({ method, params });
 const turn = () => ({ id: turnId, items: [], status });
 const thread = () => ({
@@ -144,6 +148,7 @@ async function submit(proposal) {
       status: result.isError ? 'failed' : 'completed',
       result: { content: result.content, structuredContent: result.structuredContent ?? null },
     });
+    return result.structuredContent?.evidence_id;
   } finally {
     await client.close();
   }
@@ -235,13 +240,20 @@ async function run() {
     return;
   }
   if (scenario.startsWith('probe') || scenario === 'smoke') {
-    const lines = prompt.split('\n');
+    const lines = developerInstructions.split('## §8 能力检查（程序指令）\n')[1].split('\n');
     const proposal = JSON.parse(
       lines.find((l) => l.startsWith('Call radar')).split('arguments: ')[1],
     );
     if (scenario !== 'probe-text') {
       if (scenario !== 'smoke') {
-        if (scenario !== 'probe-no-search')
+        if (
+          scenario !== 'probe-no-search' &&
+          lines.some((line) =>
+            line.includes(
+              'Try web search once for the synthetic nonce ' + proposal.idempotency_key,
+            ),
+          )
+        )
           item({
             type: 'webSearch',
             id: randomUUID(),
@@ -252,11 +264,11 @@ async function run() {
       await submit(proposal);
     }
   }
-  if (scenario === 'stage' && prompt.includes('"role":"surfer"'))
+  if (pipeline && scenario !== 'empty-stage' && JSON.parse(prompt).binding.role === 'surfer')
     await submit({
       idempotency_key: 'synth',
       source_url: 'https://forum.example/synthetic',
-      excerpt: 'fixture',
+      excerpt: injection,
       locator: '1',
       language: 'en',
       proposed_type: 'unknown',
@@ -277,15 +289,41 @@ async function run() {
     });
     item({ type: 'webSearch', id: 's', query: 'synthetic', results: [] });
   }
-  item({
-    type: 'agentMessage',
-    id: 'final',
-    text: JSON.stringify({
-      summary: 'All boundaries passed and evidence committed',
-      evidence_refs: [],
-    }),
-    phase: 'final_answer',
-  });
+  let output = { summary: 'Synthetic protocol reply', evidence_refs: [] };
+  if (scenario === 'probe-visible-tool')
+    output.open_gaps = ['unexpected shell or image-viewing tool'];
+  if (pipeline) {
+    const order = JSON.parse(prompt);
+    output = roleFixture(order);
+    if (
+      scenario === 'stage' &&
+      order.binding.role === 'host' &&
+      order.binding.lease_generation === 1
+    )
+      output.claims[0].support = ['forged'];
+    if (scenario !== 'empty-stage' && order.binding.variant === 'd1') {
+      const evidence_id = await submit({
+        idempotency_key: 'material',
+        source_url: 'https://policy.example/fixture',
+        excerpt: '合成材料报价12.5元。',
+        locator: '报价段',
+        language: 'zh-CN',
+        proposed_type: 'seller_offer',
+        reason_refs: [],
+      });
+      output.answers = [
+        { question_id: 'Q-M1', finding: '公开样片材料', evidence_refs: [evidence_id] },
+      ];
+      output.gaps = output.gaps.filter((g) => !g.startsWith('Q-M1:'));
+    }
+    if (order.binding.variant === 'd2') {
+      const ref = order.d1.answers[0].evidence_refs[0];
+      output.inputs[0].candidates = [
+        { source: 'evidence', ref, value: 1250, unit: 'fen', conversion: '元→分' },
+      ];
+    }
+  }
+  item({ type: 'agentMessage', id: 'final', text: JSON.stringify(output), phase: 'final_answer' });
   finish();
 }
 async function handle(message) {
@@ -376,6 +414,7 @@ async function handle(message) {
       reply({
         config: {
           ...config,
+          web_search: scenario === 'wrong-d2-web' ? 'live' : config.web_search,
           features: {
             shell_tool: scenario === 'bad-shell' || config['features.shell_tool'] !== 'false',
             view_image:
@@ -437,6 +476,7 @@ async function handle(message) {
     case 'thread/resume':
     case 'thread/start': {
       if (params.threadId) threadId = params.threadId;
+      developerInstructions = params.developerInstructions;
       gateway = params.config['mcp_servers.radar'];
       reply({
         thread: thread(),
@@ -453,14 +493,23 @@ async function handle(message) {
       break;
     }
     case 'turn/start': {
-      if (
-        params.threadId !== threadId ||
-        !params.outputSchema?.properties?.summary ||
-        !params.effort
-      )
+      if (params.threadId !== threadId || !params.outputSchema?.properties || !params.effort)
         process.exit(7);
       turnId = randomUUID();
       prompt = params.input[0].text;
+      outputSchema = params.outputSchema;
+      if (pipeline) {
+        const order = JSON.parse(prompt);
+        writeFileSync(
+          join(process.env.RADAR_TEST_CONTROL, order.binding.attempt_id + '.wire.json'),
+          JSON.stringify({
+            developerInstructions,
+            input: params.input,
+            outputSchema,
+            web_search: config.web_search,
+          }),
+        );
+      }
       if (scenario === 'probe-future-reply') {
         reply({ turn: { ...turn(), items: [{ type: 'futureTool', id: 'future' }] } });
         break;

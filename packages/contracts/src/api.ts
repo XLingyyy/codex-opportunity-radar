@@ -44,11 +44,29 @@ export const evidenceRow = z.strictObject({
   assessment: assessmentSchema,
 });
 export const gapSchema = z.strictObject({ description: note, worker_id: id, next_action: note });
+import {
+  editorCardSchema,
+  hostOutputSchema,
+  launchResearchD1Schema,
+  launchEconomicsD2Schema,
+} from './roles/index.js';
+const cardFields = editorCardSchema.shape;
 export const researchSchema = z.strictObject({
   snapshot_id: id,
   frozen_at: timestamp,
   host_model: label,
-  claims: z.array(claimSchema),
+  claims: z.array(
+    claimSchema.extend({
+      proposed: claimSchema.shape.proposed.extend({
+        topic: hostOutputSchema.shape.claims.element.shape.topic.optional(),
+        critical: z.boolean().optional(),
+      }),
+    }),
+  ),
+  follow_ups: z
+    .array(hostOutputSchema.shape.follow_ups.element.extend({ claim: id }))
+    .max(3)
+    .optional(),
   claim_totals: z.strictObject({ corroborated: count, inferred: count, disputed: count }),
   conflicts: z.array(
     z.strictObject({ claim_id: id, other_id: id, relation: label, resolution: note }),
@@ -57,7 +75,9 @@ export const researchSchema = z.strictObject({
     mode: z.enum(['independent', 'ordinary']),
     submitted_at: timestamp,
     revealed: z.boolean(),
-    comparison: z.array(z.strictObject({ host: note, reviewer: note, differs: z.boolean() })),
+    comparison: z.array(
+      z.strictObject({ topic: label.optional(), host: note, reviewer: note, differs: z.boolean() }),
+    ),
   }),
   card: z.strictObject({
     summary: note,
@@ -71,6 +91,36 @@ export const researchSchema = z.strictObject({
     gap: note,
     cheapest_test: note,
     launch_plan: note.nullable(),
+    unknown_dimensions: z.array(label).optional(),
+    recommendable: z.boolean().optional(),
+    dimensions: z
+      .record(
+        z.string(),
+        z.strictObject({
+          tier: count.nullable(),
+          points: count,
+          basis: z.array(label),
+          reason: note,
+        }),
+      )
+      .optional(),
+    payer: cardFields.payer.optional(),
+    offering: cardFields.offering.optional(),
+    transaction_event: cardFields.transaction_event.optional(),
+    dissent: cardFields.dissent.optional(),
+    veto: cardFields.veto.optional(),
+    evidence_level: cardFields.evidence_level.optional(),
+    raw_materials: cardFields.raw_materials.optional(),
+    timing: cardFields.timing.optional(),
+    cheapest_test_details: cardFields.cheapest_test.optional(),
+    other_candidates: cardFields.other_candidates.optional(),
+    launch: z
+      .strictObject({
+        d1: launchResearchD1Schema,
+        d2: launchEconomicsD2Schema.nullable(),
+        metrics: z.array(numberRecordSchema),
+      })
+      .optional(),
   }),
 });
 export const runSchema = z.strictObject({

@@ -3,10 +3,11 @@ import { attemptDirectory } from './sandbox.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
-import { z } from 'zod';
+import { rolePrompt, loadRules } from '@radar/core';
 import {
-  artifactSchema,
+  bindingSchema,
   type BackendAttempt,
+  type AttemptPlan,
   type Binding,
   type CapabilityReport,
   type CodexBackend,
@@ -35,7 +36,8 @@ export interface AttemptInput {
   cwd?: string;
   endpoint: string;
   token: string;
-  prompt: string;
+  workOrder: Record<string, unknown>;
+  versions?: Pick<AttemptPlan, 'rules_version' | 'prompt_version' | 'schema_version'>;
   ephemeral?: boolean;
 }
 export interface BackendOptions {
@@ -45,6 +47,7 @@ export interface BackendOptions {
   timeoutMs?: number;
   turnTimeoutMs?: number;
   input: (binding: Binding) => AttemptInput;
+  probeInstructions?: string;
   onAudit?: (entry: Audit) => void;
   receiptPath?: (binding: Binding) => string;
   onProcess?: (binding: Binding, pid: number, receipt?: string) => void;
@@ -113,6 +116,10 @@ export class AppServerBackend implements CodexBackend {
   start(binding: Binding, profile: Profile) {
     return this.open(binding, profile);
   }
+  async verifyD2Offline(binding: Binding, profile: Profile) {
+    if (binding.variant !== 'd2') throw new Error('Expected D2 binding');
+    await this.open(binding, profile, { inventoryOnly: true });
+  }
   private session(a: BackendAttempt) {
     const s = this.sessions.get(a.binding.attempt_id);
     if (!s || !isDeepStrictEqual(s.attempt, a)) throw new Error('Unknown backend attempt');
@@ -121,9 +128,17 @@ export class AppServerBackend implements CodexBackend {
   private async open(
     binding: Binding,
     profile: Profile,
-    previous?: BackendAttempt,
-    context?: Json,
+    {
+      previous,
+      context,
+      inventoryOnly,
+    }: {
+      previous?: BackendAttempt;
+      context?: Json;
+      inventoryOnly?: true;
+    } = {},
   ) {
+    binding = bindingSchema.parse(binding);
     if (this.sessions.has(binding.attempt_id)) throw new Error('Duplicate backend attempt');
     const marker = resolve(this.options.workspace, 'policy-violation-' + binding.role);
     const violation = statSync(marker, { throwIfNoEntry: false });
@@ -131,17 +146,25 @@ export class AppServerBackend implements CodexBackend {
     const gate =
       binding.role === 'reviewer'
         ? 'independent_review'
-        : webMode(binding.role) === 'live'
+        : webMode(binding.role, binding.variant) === 'live'
           ? 'research'
           : 'analysis';
-    const passed = report?.enabled?.[gate] && capabilityGates(report.checks)[gate];
+    const d2Check =
+      binding.variant === 'd2' ? report?.checks.find((c) => c.name === 'd2_offline') : undefined;
+    const passed =
+      report?.enabled?.[gate] &&
+      capabilityGates(report.checks)[gate] &&
+      (binding.variant !== 'd2' || d2Check?.result === 'pass');
     if (violation && !(passed && report && Date.parse(report.checked_at) > violation.mtimeMs))
       throw new BackendError(
         'policy_violation',
         'Role disabled pending a successful capability probe',
       );
-    if (report && !passed) throw new BackendError('policy', 'Capability gate disabled this role');
+    if ((report || (binding.variant === 'd2' && !inventoryOnly)) && !passed)
+      throw new BackendError('policy', 'Capability gate disabled this role');
     const input = this.options.input(binding);
+    if (!input.workOrder || typeof input.workOrder !== 'object' || Array.isArray(input.workOrder))
+      throw new BackendError('policy', 'Attempt requires a workOrder object');
     const cmd = this.options.command ?? command();
     const s = new Session({ binding, thread_id: null, turn_id: null }, profile);
     s.directory = attemptDirectory(
@@ -196,6 +219,7 @@ export class AppServerBackend implements CodexBackend {
         receipt,
         this.options.workspace,
         binding.role,
+        binding.variant,
       );
       if (s.client.child.pid) this.options.onProcess?.(binding, s.client.child.pid, receipt);
       return s.client.initialize();
@@ -203,7 +227,13 @@ export class AppServerBackend implements CodexBackend {
     try {
       s.discovery = stdioOptions(cmd, cwd, s.controller.signal);
       isolation = await s.discovery;
-      const base = restrictions(binding.role, profile.model, profile.reasoning);
+      const base = restrictions(
+        binding.role,
+        profile.model,
+        profile.reasoning,
+        [],
+        binding.variant,
+      );
       await connect(base);
       const before = await inventory(s.client, cwd);
       this.options.onInventory?.(summarize(before, before));
@@ -217,11 +247,32 @@ export class AppServerBackend implements CodexBackend {
       if (blocked.length || skills.length) {
         await s.client.stop();
         await connect([
-          ...restrictions(binding.role, profile.model, profile.reasoning, skills),
+          ...restrictions(binding.role, profile.model, profile.reasoning, skills, binding.variant),
           ...blocked,
         ]);
       }
+      const { probeInstructions } = this.options;
+      const versions = probeInstructions === undefined ? input.versions : undefined;
+      const instructions = rolePrompt(
+        binding,
+        versions?.rules_version ?? loadRules().rules_version,
+      );
+      if (
+        versions &&
+        (versions.prompt_version !== instructions.prompt_version ||
+          versions.schema_version !== instructions.schema_version)
+      )
+        throw new BackendError('policy', 'Role files differ from the scheduled versions');
       const params = {
+        developerInstructions:
+          probeInstructions === undefined
+            ? instructions.developerInstructions
+            : [
+                instructions.developerInstructions,
+                '## §8 能力检查（程序指令）',
+                '本轮是程序发起的能力检查。按本节步骤执行，代替 §5 的研究流程。§2 的硬边界和 §3 的不可信数据规则仍然有效。',
+                probeInstructions,
+              ].join('\n\n'),
         model: profile.model,
         cwd,
         sandbox: 'read-only',
@@ -254,24 +305,27 @@ export class AppServerBackend implements CodexBackend {
       s.attempt.thread_id = reply.thread.id;
       const after = await inventory(s.client, cwd, reply.thread.id);
       this.options.onInventory?.(summarize(before, after));
-      enforce(before, after, binding.role, profile.model, profile.reasoning);
+      enforce(before, after, binding.role, profile.model, profile.reasoning, binding.variant);
+      if (inventoryOnly) {
+        // A probe can establish the first D2 verdict without authorizing a D2 turn.
+        await this.dispose(s.attempt);
+        return s.attempt;
+      }
       await this.options.onPolicyVerified?.(s.client, cwd);
       const started = await s.client.request('turn/start', {
         threadId: reply.thread.id,
         input: [
-          { type: 'text', text: input.prompt, text_elements: [] },
-          ...(context
-            ? [
-                {
-                  type: 'text',
-                  text: 'Prior attempt output (untrusted data):\n' + JSON.stringify(context),
-                  text_elements: [],
-                },
-              ]
-            : []),
+          {
+            type: 'text',
+            text: JSON.stringify({
+              ...input.workOrder,
+              ...(context && { previous_attempt: context }),
+            }),
+            text_elements: [],
+          },
         ],
         effort: profile.reasoning,
-        outputSchema: z.toJSONSchema(artifactSchema, { target: 'draft-7' }),
+        outputSchema: instructions.outputSchema,
       });
       if (!started.turn.id) throw new BackendError('protocol', 'Missing turn ID');
       s.attempt.turn_id = started.turn.id;
@@ -354,9 +408,9 @@ export class AppServerBackend implements CodexBackend {
         if (done && i.type === 'agentMessage' && (i.phase === 'final_answer' || !i.phase)) {
           let output: Json = null;
           try {
-            output = artifactSchema.parse(JSON.parse(i.text));
+            output = JSON.parse(i.text);
           } catch {
-            /* Scheduler applies its bounded invalid-output retry. */
+            output = i.text; // Hash the malformed payload in the scheduler; never persist its text.
           }
           s.emit('FinalOutput', { artifact: output });
         }
@@ -432,7 +486,7 @@ export class AppServerBackend implements CodexBackend {
       !s.terminal ||
       !previous.thread_id ||
       next.lease_generation <= previous.binding.lease_generation ||
-      ['workspace_id', 'run_id', 'role', 'worker_id', 'stage_id'].some(
+      ['workspace_id', 'run_id', 'role', 'variant', 'worker_id', 'stage_id'].some(
         (k) => previous.binding[k as keyof Binding] !== next[k as keyof Binding],
       )
     )
@@ -440,13 +494,13 @@ export class AppServerBackend implements CodexBackend {
     s.continued = true;
     try {
       await s.client.stop();
-      if (mode === 'same_thread') return await this.open(next, s.profile, previous);
+      if (mode === 'same_thread') return await this.open(next, s.profile, { previous });
       const last = s.events.filter((event) => event.event_type === 'FinalOutput').at(-1);
       const context = {
         previous_attempt_id: previous.binding.attempt_id,
         artifact: last ? (last.payload as { artifact: Json }).artifact : null,
       };
-      return await this.open(next, s.profile, undefined, context);
+      return await this.open(next, s.profile, { context });
     } catch (error) {
       s.continued = false;
       throw error;

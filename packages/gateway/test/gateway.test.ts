@@ -28,9 +28,9 @@ it('recovers two exact committed ACKs and sources after reopen and lost response
   });
   expect(second.commit_seq).toBe(first.commit_seq + 1);
   expect(submit({ ...proposal, idempotency_key: 'client-2' })).toEqual(second);
-  expect(() => store.submit(token, 'read_evidence', { id: first.evidence_id })).toThrow(
-    /reference/,
-  );
+  expect(store.submit(token, 'read_evidence', { id: first.evidence_id })).toMatchObject({
+    evidence_id: first.evidence_id,
+  });
   const obs = store.replay(project, emptyProjection()).evidence.get(first.evidence_id)!;
   expect(obs.program.observed_at).toBeNull();
   expect(obs.model_proposal.claimed_observed_at).toBe(claimed_observed_at);

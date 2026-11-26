@@ -185,7 +185,7 @@ export class JsonlEventStore implements EventStore {
       ...input,
       event_id: randomUUID(),
       seq: this.events.length + 1,
-      event_version: 1,
+      event_version: input.event_type === 'AttemptSettled' ? 2 : 1,
       recorded_at: new Date().toISOString(),
       causation_id: input.causation_id ?? null,
     });

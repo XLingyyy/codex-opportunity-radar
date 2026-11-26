@@ -40,15 +40,22 @@ export const surfResult = z.strictObject({
   outcome: z.enum(['covered', 'exhausted', 'blocked', 'cancelled', 'failed']),
   coverage_met: z.boolean(),
 });
-export const bindingSchema = z.strictObject({
-  workspace_id: id,
-  run_id: id,
-  stage_id: stage,
-  role,
-  worker_id: id,
-  attempt_id: id,
-  lease_generation: positive,
-});
+export const variant = z.enum(['d1', 'd2']);
+export const bindingSchema = z
+  .strictObject({
+    workspace_id: id,
+    run_id: id,
+    stage_id: stage,
+    role,
+    variant: variant.optional(),
+    worker_id: id,
+    attempt_id: id,
+    lease_generation: positive,
+  })
+  .refine(
+    (b) => (b.role === 'researcher') === (b.variant !== undefined),
+    'Only researcher requires a variant',
+  );
 export type StageState = z.infer<typeof stageState>;
 export type SurfResult = z.infer<typeof surfResult>;
 export type RunState = z.infer<typeof runState>;
@@ -107,7 +114,7 @@ export const proposalSchema = z.strictObject({
 });
 export const sourceObservationSchema = z.strictObject({
   model_proposal: proposalSchema,
-  program: bindingSchema.extend({
+  program: bindingSchema.safeExtend({
     evidence_id: id,
     submission_id: uuid,
     received_at: timestamp,

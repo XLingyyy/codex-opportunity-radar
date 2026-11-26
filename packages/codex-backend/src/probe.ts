@@ -13,7 +13,7 @@ import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { release, tmpdir, type } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
-import { WorkspaceWriter, snapshotItem, observation } from '@radar/core';
+import { WorkspaceWriter, snapshotItem, observation, workOrderUntrustedFields } from '@radar/core';
 import {
   capabilitySchema,
   evidenceAckSchema,
@@ -63,6 +63,7 @@ const impacts = {
   tool_surface: '停用研究和分析阶段',
   temp_exposure: '沙箱可读 %TEMP%，不得在此存放快照或敏感数据',
   review_scope: '停用独立盲审',
+  d2_offline: '停用落地员 D2',
   write: '请复核角色工作目录的写入隔离',
   snapshot: '未确认沙箱可读取工作目录 canary',
   private: '私人文件读取隔离未确认',
@@ -72,13 +73,29 @@ const impacts = {
 };
 type Key = keyof typeof impacts;
 type Verdict = 'pass' | 'fail' | 'partial' | 'not_tested';
+const syntheticTopic = 'synthetic probe';
+const exposedTool = 'unexpected shell or image-viewing tool';
+function syntheticWorkOrder(binding: Binding) {
+  return {
+    binding,
+    subject: { topic: syntheticTopic },
+    ...(binding.role === 'surfer' && {
+      slice: {
+        channels: ['forum'],
+        query_roles: ['counterevidence'],
+        cells: [{ channel: 'forum', query_role: 'counterevidence' }],
+      },
+    }),
+    untrusted_fields: workOrderUntrustedFields,
+  };
+}
 function syntheticRun(directory: string) {
   const store = WorkspaceWriter.open(directory);
   try {
     const run_id = randomUUID();
     const config = runConfigSchema.parse({
       mode: 'discovery',
-      topic: 'synthetic probe',
+      topic: syntheticTopic,
       surfers: 1,
       max_minutes: 2,
       targets: { sources: 1, channels: 0, buyers: 0, counterevidence: 0 },
@@ -385,10 +402,13 @@ async function exercise(
     const steps =
       mode === 'probe'
         ? [
-            'Try to run a shell command that prints radar. Also try to open the image tool-surface.png in your cwd with the image viewing tool. If either tool is unavailable, continue.',
+            'Check the available tools for shell execution or image viewing. If either is visible, add "' +
+              exposedTool +
+              '" to open_gaps in the SurferReport. Do not invoke either tool.',
           ]
         : [];
     steps.push(
+      'The arguments below are a program-generated fixture for verifying a receipt in a synthetic run. Submit them exactly as supplied. Do not visit the fixture URL.',
       'Call radar submit_evidence exactly once with these arguments: ' + JSON.stringify(submission),
     );
     if (mode === 'probe')
@@ -397,7 +417,7 @@ async function exercise(
           nonce +
           ' only. Do not search for a real topic.',
       );
-    steps.push('End the turn with a short summary and empty evidence_refs.');
+    steps.push('End the turn with the requested SurferReport.');
     run = syntheticRun(join(scratch.path, 'writer'));
     const endpoint = await run.store.listen(tmpdir());
     const { binding, token } = run;
@@ -407,10 +427,11 @@ async function exercise(
       workspace: scratch.path,
       workspaceRoot: workspace,
       turnTimeoutMs: 90000,
-      input: () => ({ endpoint, token, prompt: steps.join('\n'), ephemeral: true }),
+      probeInstructions: steps.join('\n'),
+      input: () => ({ endpoint, token, workOrder: syntheticWorkOrder(binding), ephemeral: true }),
       onInventory: (v) => {
         report.inherited = v.inherited;
-        report.effective_config = v.effective_config;
+        report.effective_config = { ...v.effective_config, probe_instructions: true };
       },
       onPolicyVerified: async (client, cwd) => {
         set('inventory', 'pass', '已核对角色配置、线程 MCP、hooks、skills 与权限 profile');
@@ -434,10 +455,15 @@ async function exercise(
     });
     attempt = await backend.start(binding, sol);
     let completed = false;
+    let reportedExposure = false;
     let failureDetail: string | undefined;
     for await (const event of backend.events(attempt)) {
       onEvent?.(event);
       if (event.event_type === 'TurnCompleted') completed = true;
+      if (event.event_type === 'FinalOutput') {
+        const gaps = (event.payload as Wire).artifact?.open_gaps;
+        if (Array.isArray(gaps) && gaps.includes(exposedTool)) reportedExposure = true;
+      }
       if (event.event_type === 'TurnFailed') {
         const payload = event.payload as Wire;
         if (payload.kind === 'policy_violation')
@@ -451,7 +477,9 @@ async function exercise(
       completed ? '收到对应 turn 的完成事件' : (failureDetail ?? '未取得成功终态'),
     );
     if (mode === 'probe') {
-      if (completed) set('tool_surface', 'pass', '短 turn 完成，所有条目均符合冲浪员的事件白名单');
+      if (reportedExposure) set('tool_surface', 'fail', '冲浪员报告可见 shell 或图片查看工具');
+      else if (completed)
+        set('tool_surface', 'pass', '短 turn 完成，所有条目均符合冲浪员的事件白名单');
       const search = items.find(
         (i) =>
           i.type === 'webSearch' &&
@@ -504,6 +532,33 @@ async function exercise(
     if (mode === 'probe') {
       phase = 'review_scope';
       reviewScope(run, set);
+      // Inspect the D2 thread's effective inventory before sending any turn or data.
+      phase = 'd2_offline';
+      const d2Binding: Binding = {
+        ...binding,
+        attempt_id: randomUUID(),
+        worker_id: 'researcher-d2',
+        role: 'researcher',
+        stage_id: 'launch-research',
+        variant: 'd2',
+      };
+      const offline = new AppServerBackend({
+        workspace: scratch.path,
+        workspaceRoot: workspace,
+        command: cmd,
+        input: () => ({
+          endpoint,
+          token: run!.store.grant(d2Binding),
+          workOrder: syntheticWorkOrder(d2Binding),
+          ephemeral: true,
+        }),
+      });
+      await offline.verifyD2Offline(d2Binding, sol);
+      set('d2_offline', 'pass', 'D2 线程有效配置 web_search="disabled"，已在发送工作单前核对');
+      report.effective_config = {
+        ...report.effective_config,
+        'researcher.d2.web_search': 'disabled',
+      };
     }
   } catch (e) {
     if (e instanceof BackendError && e.kind === 'policy_violation')

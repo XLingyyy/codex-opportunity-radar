@@ -26,7 +26,7 @@ export function makeEvent(
     stream_id,
     seq,
     event_type: name,
-    event_version: 1,
+    event_version: name === 'AttemptSettled' ? 2 : 1,
     recorded_at,
     causation_id: null,
     idempotency_key: 'mock/' + event_id,

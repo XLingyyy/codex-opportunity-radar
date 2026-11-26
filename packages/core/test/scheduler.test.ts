@@ -2,11 +2,27 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { Scheduler, WorkspaceWriter, type WorkOrder, type WorkerLauncher } from '@radar/core';
+import {
+  Scheduler,
+  WorkspaceWriter,
+  loadRules,
+  type WorkOrder,
+  type WorkerLauncher,
+} from '@radar/core';
 import { defaultConfig } from '@radar/mock-api';
-import { evidenceAckSchema, scheduleEvents, type Envelope, type RunConfig } from '@radar/contracts';
+import {
+  evidenceAckSchema,
+  eventSchema,
+  scheduleEvents,
+  researchSchema,
+  type Tool,
+  type Envelope,
+  type RunConfig,
+} from '@radar/contracts';
 import { proposal } from '../../gateway/test/support.js';
 
+import { applyEvents, emptySchedule } from '../src/schedule-view.js';
+import { roleFixture, injection } from './role-fixtures.mjs';
 class FakeLauncher implements WorkerLauncher {
   live = new Map<string, WorkOrder>();
   history: WorkOrder[] = [];
@@ -78,10 +94,7 @@ function finish(
   outcome: 'completed' | 'failed' | 'blocked' | 'limited' = 'completed',
 ) {
   launcher.live.delete(order.binding.attempt_id);
-  scheduler.settle('ws', order.binding.attempt_id, outcome, {
-    summary: '合成交卷',
-    evidence_refs: order.evidence_ids.slice(0, 1),
-  });
+  scheduler.settle('ws', order.binding.attempt_id, outcome, roleFixture(order));
 }
 function drain() {
   for (let step = 0; jobs().length; step++) {
@@ -157,7 +170,9 @@ it('stops after two stagnant rounds and passes the counted gaps into a fresh thr
   const current = scheduler.inspect('ws', run);
   expect(current.rounds.map((round) => round.stagnant)).toEqual([1, 2]);
   expect(current.run.surf_result).toEqual({ outcome: 'exhausted', coverage_met: false });
-  expect(current.run.stages['launch-research']).toBe('skipped');
+  expect(current.run.stages['launch-research']).toBe('completed');
+  expect(current.run.research?.card.launch_plan).toBe('因证据不足未运行');
+  expect(current.attempts.some((a) => a.binding.variant === 'd2')).toBe(false);
 });
 it('stops at three rounds despite growth and preserves distinct non-tracking query parameters', () => {
   const base = config();
@@ -233,6 +248,7 @@ it('holds the global queue on quota across restart and requires explicit release
   const run = scheduler.start('ws', config());
   finish(jobs()[0]!, 'limited');
   const peer = scheduler.start('ws', config());
+  expect(events('RulesPinned').map((e) => e.stream_id)).toEqual([run, peer]);
   restart();
   scheduler.tick();
   expect(jobs()).toHaveLength(0);
@@ -286,7 +302,7 @@ it('replays every durable prefix of a successful run without redoing committed s
             event.event_type === 'AttemptSettled' &&
             scheduleEvents.AttemptSettled.parse(event.payload).outcome === 'completed',
         );
-      expect(commits(writer.readFrom(1))).toHaveLength(5);
+      expect(commits(writer.readFrom(1))).toHaveLength(6);
       expect(events('ReviewRevealed')).toHaveLength(1);
       expect(events('EvidenceSnapshotFrozen')).toHaveLength(1);
       if (length >= receipt.commit_seq)
@@ -297,8 +313,8 @@ it('replays every durable prefix of a successful run without redoing committed s
         expect(
           launcher.history.some(
             (order) =>
-              order.binding.stage_id ===
-              current.attempts.find((a) => a.end?.resultId === commit.event_id)!.binding.stage_id,
+              order.binding.worker_id ===
+              current.attempts.find((a) => a.end?.resultId === commit.event_id)!.binding.worker_id,
           ),
         ).toBe(false);
     } finally {
@@ -339,8 +355,8 @@ it('requires stage artifacts to reference the frozen snapshot, retries once and 
     launcher.live.delete(host.binding.attempt_id);
     expect(() =>
       scheduler.settle('ws', host.binding.attempt_id, 'completed', {
-        summary: '合成结论',
-        evidence_refs: ['unknown'],
+        ...(roleFixture(host) as object),
+        risk_signals: [{ kind: 'other', note: '仅用于核对', evidence_id: 'unknown' }],
       }),
     ).toThrow(/stage input/);
     return host;
@@ -406,4 +422,162 @@ it('automatically enforces budgets and keeps a slot reserved until asynchronous 
     scheduler.close();
     vi.useRealTimers();
   }
+});
+
+it('enforces all six role/tool rows and scoped evidence throughout the injection pipeline', () => {
+  const run = scheduler.start('ws', config());
+  const allow: Record<string, Tool[]> = {
+    surfer: ['read_evidence', 'submit_evidence', 'report_gap', 'request_finish'],
+    host: ['read_evidence'],
+    reviewer: ['read_evidence'],
+    editor: ['read_evidence'],
+    d1: ['read_evidence', 'submit_evidence', 'report_gap'],
+    d2: ['read_evidence'],
+  };
+  let first = '',
+    extra = '',
+    linked = '',
+    unlinked = '';
+  while (jobs().length) {
+    const order = jobs()[0]!,
+      b = order.binding,
+      row = b.variant ?? b.role;
+    if (b.role === 'surfer') {
+      first = evidenceAckSchema.parse(
+        writer.submit(order.token, 'submit_evidence', { ...proposal, excerpt: injection }),
+      ).evidence_id;
+      extra = evidenceAckSchema.parse(
+        writer.submit(order.token, 'submit_evidence', {
+          ...proposal,
+          idempotency_key: 'extra',
+          source_url: 'https://extra.example/fixture',
+        }),
+      ).evidence_id;
+    }
+    const args = {
+      read_evidence: { id: first },
+      submit_evidence: {
+        ...proposal,
+        idempotency_key: 'matrix',
+        source_url: 'https://matrix.example/' + row,
+      },
+      report_gap: {
+        idempotency_key: 'gap',
+        message: '需要证据',
+        next_action: '核对公开材料',
+        evidence_refs: [],
+      },
+      request_finish: { idempotency_key: 'finish', reason: '收工', evidence_refs: [] },
+    };
+    for (const tool of Object.keys(args) as Tool[]) {
+      const call = () => writer.submit(order.token, tool, args[tool]);
+      if (allow[row]!.includes(tool)) expect(call).not.toThrow();
+      else expect(call).toThrow(/unavailable/);
+    }
+    if (b.role !== 'surfer')
+      expect(() => writer.submit(order.token, 'read_evidence', { id: 'forged' })).toThrow(
+        /reference/,
+      );
+    if (b.variant) {
+      expect(() => writer.submit(order.token, 'read_evidence', { id: extra })).toThrow(/reference/);
+      if (b.variant === 'd1') {
+        linked = submit(order, 'https://d1.example/rules').evidence_id;
+        unlinked = evidenceAckSchema.parse(
+          writer.submit(order.token, 'submit_evidence', {
+            ...proposal,
+            idempotency_key: 'unlinked',
+            source_url: 'https://d1.example/unused',
+          }),
+        ).evidence_id;
+        expect(writer.submit(order.token, 'read_evidence', { id: linked })).toMatchObject({
+          evidence_id: linked,
+        });
+        launcher.live.delete(b.attempt_id);
+        scheduler.settle('ws', b.attempt_id, 'completed', {
+          ...(roleFixture(order) as object),
+          platform_rules: [
+            { platform: '论坛', rule: '需人工核对', status: 'verified', evidence_refs: [linked] },
+          ],
+        });
+        continue;
+      }
+      expect(order.evidence_ids).toContain(linked);
+      expect(order.evidence_ids).not.toContain(unlinked);
+      expect(writer.submit(order.token, 'read_evidence', { id: linked })).toMatchObject({
+        evidence_id: linked,
+      });
+      expect(() => writer.submit(order.token, 'read_evidence', { id: unlinked })).toThrow();
+    }
+    finish(order);
+  }
+  const state = scheduler.inspect('ws', run);
+  expect(state.run.coverage.sources).toBe(3);
+  expect(state.run.evidence).toHaveLength(6);
+  expect(state.run.evidence[0]?.assessment.capture_status).toBe('pending');
+  expect(researchSchema.parse(state.run.research).card.recommendable).toBe(false);
+  expect(events('OutputValidated')).toHaveLength(6);
+  expect(events('AttemptSettled').every((e) => e.event_version === 2)).toBe(true);
+});
+it('pins workspace overrides once across restart and records only a hash for invalid surfer output', () => {
+  const rules = loadRules().rules;
+  rules.rules_version = 'fixture';
+  writeFileSync(join(dir, 'rules.json'), JSON.stringify(rules));
+  const run = scheduler.start('ws', config());
+  const version = jobs()[0]!.rules_version;
+  writeFileSync(join(dir, 'rules.json'), '{"invalid":true}');
+  restart();
+  launcher.live.clear();
+  scheduler.tick();
+  for (let i = 0; i < 2; i++) {
+    const o = jobs()[0]!;
+    expect(o.rules_version).toBe(version);
+    launcher.live.delete(o.binding.attempt_id);
+    expect(() =>
+      scheduler.settle('ws', o.binding.attempt_id, 'completed', {
+        prose: 'SECRET-INVALID-FIXTURE',
+      }),
+    ).toThrow(/schema/i);
+  }
+  expect(scheduler.inspect('ws', run).run.state).toBe('failed');
+  expect(events('RulesPinned')).toHaveLength(1);
+  expect(events('OutputValidated').map((e) => e.payload)).toEqual(
+    [0, 1].map(() =>
+      expect.objectContaining({
+        output_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        checks: [expect.objectContaining({ name: 'schema', passed: false })],
+      }),
+    ),
+  );
+  expect(JSON.stringify(writer.readFrom(1))).not.toContain('SECRET-INVALID-FIXTURE');
+});
+
+it('replays legacy settlements and researcher bindings without projecting legacy summaries', () => {
+  const run = scheduler.start('ws', config());
+  const id = submit(jobs()[0]!).evidence_id;
+  drain();
+  const legacy = writer
+    .readFrom(1)
+    .filter((e) => !['OutputValidated', 'RulesPinned'].includes(e.event_type))
+    .map((e) => {
+      const p = e.payload as Record<string, unknown>;
+      if (e.event_type === 'AttemptStarted') {
+        const binding = { ...(p.binding as WorkOrder['binding']) };
+        delete binding.variant;
+        return { ...e, payload: { ...(e.payload as object), binding } };
+      }
+      if (e.event_type === 'AttemptSettled')
+        return {
+          ...e,
+          event_version: 1,
+          payload: { ...(p as object), artifact: { summary: '旧格式', evidence_refs: [id] } },
+        };
+      return e;
+    });
+  const state = applyEvents(
+    emptySchedule(),
+    legacy.map((event) => eventSchema.parse(event)),
+  );
+  expect(state.runs.get(run)?.run.state).toBe('awaiting-decision');
+  expect(state.runs.get(run)?.run.research).toBeNull();
+  expect([...state.attempts.values()].every((a) => a.end?.artifact === null)).toBe(true);
 });

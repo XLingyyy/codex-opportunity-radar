@@ -1,6 +1,6 @@
 import {
   addressedProposal,
-  assessmentSchema,
+  readSettlement,
   eventPayloads,
   type Binding,
   type AttemptOutcome,
@@ -14,10 +14,14 @@ import {
   type SourceObservation,
 } from '@radar/contracts';
 
+import { register, scopedLaunchIds, projectResearch, type Results } from './role-data.js';
+import { intakeAssessment } from './assessment.js';
 export function emptyProjection() {
   return {
     opportunities: new Map<string, Opportunity>(),
     runs: new Map<string, Run>(),
+    results: new Map<string, Results>(),
+    reviewModes: new Map<string, 'independent' | 'ordinary'>(),
     evidence: new Map<string, SourceObservation>(),
     evidenceScopes: new Map<string, ReadonlySet<string>>(),
     frozenInputs: new Map<string, { evidence_snapshot_id: string; evidence_ids: string[] }>(),
@@ -94,9 +98,42 @@ function updateOpportunity(view: Projection, run: Run, at: string) {
     opportunity.updated_at = at;
   }
 }
+// Only upcast historical log entries. New grants always pass the strict binding schema.
+export function historicalEvent(event: Envelope): Envelope {
+  if (
+    event.event_version !== 1 ||
+    ![
+      'AttemptStarted',
+      'LeaseGranted',
+      'EvidenceSubmitted',
+      'GapReported',
+      'FinishRequested',
+    ].includes(event.event_type)
+  )
+    return event;
+  const body = event.payload;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return event;
+  const nested = event.event_type !== 'LeaseGranted';
+  const binding = nested ? body.binding : body;
+  if (
+    !binding ||
+    typeof binding !== 'object' ||
+    Array.isArray(binding) ||
+    binding.role !== 'researcher' ||
+    'variant' in binding
+  )
+    return event;
+  const migrated = { ...binding, variant: 'd1' };
+  return { ...event, payload: nested ? { ...body, binding: migrated } : migrated };
+}
 // The reducer owns its accumulator. Build a new one for each replay.
 export function project(view: Projection, event: Envelope): Projection {
-  if (event.event_version !== 1 || !Object.hasOwn(eventPayloads, event.event_type))
+  event = historicalEvent(event);
+  if (
+    (event.event_version !== 1 &&
+      !(event.event_type === 'AttemptSettled' && event.event_version === 2)) ||
+    !Object.hasOwn(eventPayloads, event.event_type)
+  )
     throw new Error('Unsupported event/version: ' + event.event_type);
   const run = () => mustGet(view.runs, event.stream_id);
   switch (event.event_type) {
@@ -125,6 +162,7 @@ export function project(view: Projection, event: Envelope): Projection {
         updateOpportunity(view, item, event.recorded_at);
       }
       view.runs.set(item.run_id, item);
+      view.results.set(item.run_id, {});
       break;
     }
     case 'StageChanged': {
@@ -155,7 +193,28 @@ export function project(view: Projection, event: Envelope): Projection {
       updateOpportunity(view, item, event.recorded_at);
       break;
     }
+    case 'RulesPinned': {
+      const results = mustGet(view.results, event.stream_id);
+      if (results.pin) throw new Error('Rules already pinned');
+      results.pin = eventPayloads.RulesPinned.parse(event.payload);
+      break;
+    }
+    case 'ReviewRevealed': {
+      eventPayloads.ReviewRevealed.parse(event.payload);
+      const r = mustGet(view.results, event.stream_id);
+      r.revealed = true;
+      run().research = projectResearch(run(), r);
+      break;
+    }
+    case 'OutputValidated':
+      eventPayloads.OutputValidated.parse(event.payload);
+      break;
     case 'EvidenceSnapshotFrozen': {
+      const snap = eventPayloads.EvidenceSnapshotFrozen.parse(event.payload);
+      mustGet(view.results, event.stream_id).snapshot = {
+        id: snap.evidence_snapshot_id,
+        at: event.recorded_at,
+      };
       view.frozenInputs.set(
         event.stream_id,
         eventPayloads.EvidenceSnapshotFrozen.parse(event.payload),
@@ -176,11 +235,20 @@ export function project(view: Projection, event: Envelope): Projection {
       if (event.event_type === 'AttemptStarted') {
         const plan = eventPayloads.AttemptStarted.parse(event.payload);
         const frozen = view.frozenInputs.get(event.stream_id);
+        view.reviewModes.set(lease.attempt_id, plan.review_mode ?? 'ordinary');
+        const launchIds =
+          lease.role === 'researcher'
+            ? scopedLaunchIds(
+                mustGet(view.results, event.stream_id),
+                lease.variant,
+                run().evidence.map((e) => e.evidence_id),
+              )
+            : null;
         const permitted =
           lease.role === 'surfer' && plan.evidence_snapshot_id === null
             ? plan.evidence_ids
             : frozen && plan.evidence_snapshot_id === frozen.evidence_snapshot_id
-              ? plan.evidence_ids.filter((id) => frozen.evidence_ids.includes(id))
+              ? plan.evidence_ids.filter((id) => (launchIds ?? frozen.evidence_ids).includes(id))
               : [];
         view.evidenceScopes.set(lease.attempt_id, new Set(permitted));
         view.attemptBindings.set(lease.attempt_id, lease);
@@ -196,16 +264,32 @@ export function project(view: Projection, event: Envelope): Projection {
     }
     case 'AttemptUnknown':
     case 'AttemptSettled': {
-      const update = eventPayloads[event.event_type].parse(event.payload);
+      const settlement =
+        event.event_type === 'AttemptSettled'
+          ? readSettlement(event.event_version, event.payload)
+          : null;
+      const update = settlement ?? eventPayloads.AttemptUnknown.parse(event.payload);
       const binding = mustGet(view.attemptBindings, update.attempt_id);
+      if (settlement?.artifact && settlement.outcome === 'completed') {
+        const a = settlement.artifact;
+        if (a.role !== binding.role || (a.role === 'researcher' && a.variant !== binding.variant))
+          throw new Error('Settlement role mismatch');
+        const r = mustGet(view.results, event.stream_id);
+        register(
+          r,
+          a,
+          event.event_id,
+          event.recorded_at,
+          view.reviewModes.get(binding.attempt_id) ?? 'ordinary',
+        );
+        run().research = projectResearch(run(), r);
+      }
       const worker = run().workers.find(
         (item) => item.worker_id === binding.worker_id && binding.role === 'surfer',
       );
       if (worker && run().state !== 'cancelled') {
         worker.status =
-          event.event_type === 'AttemptUnknown'
-            ? 'unknown'
-            : workerStatus[eventPayloads.AttemptSettled.parse(event.payload).outcome];
+          event.event_type === 'AttemptUnknown' ? 'unknown' : workerStatus[settlement!.outcome];
       }
       break;
     }
@@ -246,18 +330,7 @@ export function project(view: Projection, event: Envelope): Projection {
         evidence_id: event.event_id,
         title: obs.model_proposal.excerpt.slice(0, 512),
         domain: new URL(obs.model_proposal.source_url).hostname,
-        assessment: assessmentSchema.parse({
-          evidence_id: event.event_id,
-          verifier_version: 'intake-v1',
-          taxonomy_version: 'v1',
-          snapshot_id: null,
-          basis_refs: [],
-          schema_status: 'passed',
-          capture_status: 'pending',
-          quote_match_status: 'pending',
-          semantic_status: 'pending',
-          provenance_status: 'pending',
-        }),
+        assessment: intakeAssessment(event.event_id),
       });
       item.workers
         .find((worker) => worker.worker_id === obs.program.worker_id)

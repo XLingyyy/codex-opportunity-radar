@@ -1,5 +1,6 @@
 import {
   scheduleEvents,
+  readSettlement,
   type Envelope,
   type Run,
   type RunState,
@@ -8,7 +9,7 @@ import {
   type eventPayloads,
 } from '@radar/contracts';
 import type { z } from 'zod';
-import { emptyProjection, mustGet, project } from './projection.js';
+import { emptyProjection, mustGet, project, historicalEvent } from './projection.js';
 
 type Payload<Name extends keyof typeof eventPayloads> = z.infer<(typeof eventPayloads)[Name]>;
 export interface Attempt extends Payload<'AttemptStarted'> {
@@ -38,7 +39,8 @@ export function emptySchedule() {
 }
 export function applyEvents(state: ReturnType<typeof emptySchedule>, events: Envelope[]) {
   const { view, runs, attempts } = state;
-  for (const event of events) {
+  for (const raw of events) {
+    const event = historicalEvent(raw);
     project(view, event);
     state.lastSeq = event.seq;
     if (event.event_type === 'QueueResumed') state.limited = false;
@@ -62,7 +64,7 @@ export function applyEvents(state: ReturnType<typeof emptySchedule>, events: Env
         break;
       }
       case 'AttemptSettled': {
-        const result = scheduleEvents.AttemptSettled.parse(event.payload);
+        const result = readSettlement(event.event_version, event.payload);
         mustGet(attempts, result.attempt_id).end = { ...result, resultId: event.event_id };
         if (result.outcome === 'limited') state.limited = true;
         break;

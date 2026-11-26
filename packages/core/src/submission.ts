@@ -73,22 +73,33 @@ export function callTool(
     run.state !== (binding.role === 'reviewer' ? 'roundtable' : binding.stage_id)
   )
     throw new Error('Tool unavailable in current stage');
+  const permitted = (ref: string) => {
+    const obs = readEvidence(ref);
+    return (
+      binding.role === 'surfer' ||
+      (binding.role === 'researcher' &&
+        binding.variant === 'd1' &&
+        obs.program.attempt_id === binding.attempt_id) ||
+      view.evidenceScopes.get(binding.attempt_id)?.has(ref)
+    );
+  };
   if (tool === 'read_evidence' && 'id' in args) {
     if (
-      !view.evidenceScopes.get(binding.attempt_id)?.has(args.id) ||
-      !isDeepStrictEqual(view.attemptBindings.get(binding.attempt_id), binding)
+      !permitted(args.id) ||
+      (binding.role !== 'surfer' &&
+        !isDeepStrictEqual(view.attemptBindings.get(binding.attempt_id), binding))
     )
       throw new Error('Unknown evidence reference');
     return snapshotItem(readEvidence(args.id));
   }
   if (tool === 'read_evidence' || 'id' in args) throw new Error('Invalid read arguments');
-  if (binding.role !== 'surfer' && binding.role !== 'researcher')
+  if (binding.role !== 'surfer' && !(binding.variant === 'd1' && tool !== 'request_finish'))
     throw new Error('Tool unavailable in current stage');
   const { idempotency_key, ...submission } = args;
   if ('source_url' in submission && !publicSourceUrl(submission.source_url))
     throw new Error('Source URL not allowed');
   for (const ref of 'reason_refs' in submission ? submission.reason_refs : submission.evidence_refs)
-    readEvidence(ref);
+    if (!permitted(ref)) throw new Error('Unknown evidence reference');
   const scoped = scopedKey(binding, idempotency_key);
   const type = types[tool];
   const prior = store.getByIdempotencyKey(scoped);
