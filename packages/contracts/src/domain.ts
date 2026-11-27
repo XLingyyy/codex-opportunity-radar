@@ -93,6 +93,10 @@ export const evidenceType = z.enum([
   'free_help_request',
   'pain_signal',
   'reported_transaction',
+  'buyer_budget',
+  'seller_claim',
+  'platform_sales',
+  'trend_trigger',
   'counterevidence',
   'unknown',
 ]);
@@ -109,6 +113,11 @@ export const proposalSchema = z.strictObject({
   claimed_observed_at: timestamp.optional(),
   claimed_published_at: timestamp.optional(),
   proposed_type: evidenceType,
+  platform_counter: z
+    .strictObject({ kind: z.enum(['payers', 'units_sold']), display: label })
+    .optional(),
+  buyer_voice: z.strictObject({ kind: z.enum(['reason', 'other']), quote: label }).optional(),
+  transaction_fields: z.strictObject({ offering: label, payment: label }).optional(),
   proposed_claim: note.optional(),
   reason_refs: refs,
 });
@@ -270,11 +279,23 @@ export const numberRecordSchema = z
   }, 'Inconsistent metric inputs, result or interval');
 export type NumberRecord = z.infer<typeof numberRecordSchema>;
 
-export const coverage = z.strictObject({
+export const coverageTargets = z.strictObject({
   sources: count,
   channels: count,
   buyers: count,
   counterevidence: count,
+});
+export const coverage = coverageTargets.extend({
+  trend_queries: count.optional(),
+  trend_sources: count.optional(),
+});
+export const discoveryLens = z.enum(['demand', 'trend', 'combined']);
+export type DiscoveryLens = z.infer<typeof discoveryLens>;
+export const trendWindow = z.strictObject({
+  start_date: z.iso.date(),
+  end_date: z.iso.date(),
+  days: positive,
+  timezone: z.literal('Asia/Shanghai'),
 });
 const profile = z.strictObject({
   model: label,
@@ -291,7 +312,7 @@ export type MarketPreference = z.infer<typeof marketPreferenceSchema>;
 const options = {
   market: marketPreferenceSchema.nullable().optional(),
   surfers: positive.max(64),
-  targets: coverage,
+  targets: coverageTargets,
   max_rounds: positive.default(3),
   max_stagnant_rounds: positive.default(2),
   max_minutes: positive,
@@ -303,6 +324,7 @@ export const runConfigSchema = z
     z.strictObject({ mode: z.literal('deep_dive'), opportunity_id: uuid, ...options }),
     z.strictObject({
       mode: z.literal('discovery'),
+      discovery_lens: discoveryLens.optional(),
       topic: z.string().trim().max(512).optional(),
       opportunity_id: uuid.optional(),
       ...options,

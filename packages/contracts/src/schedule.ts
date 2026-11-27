@@ -12,10 +12,15 @@ import {
   variant,
   surfResult,
 } from './domain.js';
-import { runSchema } from './api.js';
+import { opportunitySchema, runSchema } from './api.js';
 import { attemptFailureSchema } from './failure.js';
 
-import { reviewerOutputSchema, roleArtifactSchema } from './roles/index.js';
+import {
+  editorCardSchema,
+  hostOutputSchema,
+  reviewerOutputSchema,
+  roleArtifactSchema,
+} from './roles/index.js';
 import { rulesSchema } from './roles/rules.js';
 const pinned = z.strictObject({ rules_version: id, rules: rulesSchema });
 const tick = count;
@@ -69,6 +74,7 @@ export const scheduleEvents = {
   }),
   RunScheduled: z.strictObject({
     initial_rules: pinned.optional(),
+    new_opportunity: opportunitySchema.optional(),
     workspace_id: id,
     run: runSchema,
     tick,
@@ -118,19 +124,36 @@ const legacySettled = scheduleEvents.AttemptSettled.extend({
   artifact: legacyArtifactSchema.nullable(),
 });
 const historicalQuestion = reviewerOutputSchema.shape.questions.element;
+const migratedMotives = reviewerOutputSchema.shape.buyer_motives.default([]);
+const historicalHost = hostOutputSchema.extend({
+  buyer_motives: migratedMotives,
+  compliant_variants: hostOutputSchema.shape.compliant_variants.default([]),
+  candidates: z
+    .array(hostOutputSchema.shape.candidates.element.extend({ buyer_motives: migratedMotives }))
+    .max(5),
+});
+const historicalEditor = editorCardSchema.extend({
+  trend: editorCardSchema.shape.trend.default(null),
+  compliant_variants: editorCardSchema.shape.compliant_variants.default([]),
+});
 const historicalReviewSettlement = scheduleEvents.AttemptSettled.extend({
-  artifact: z.strictObject({
-    role: z.literal('reviewer'),
-    output: reviewerOutputSchema.extend({
-      questions: z
-        .array(
-          historicalQuestion.extend({
-            assumptions: historicalQuestion.shape.assumptions.default([]),
-          }),
-        )
-        .length(8),
+  artifact: z.union([
+    z.strictObject({ role: z.literal('host'), output: historicalHost }),
+    z.strictObject({ role: z.literal('editor'), output: historicalEditor }),
+    z.strictObject({
+      role: z.literal('reviewer'),
+      output: reviewerOutputSchema.extend({
+        buyer_motives: migratedMotives,
+        questions: z
+          .array(
+            historicalQuestion.extend({
+              assumptions: historicalQuestion.shape.assumptions.default([]),
+            }),
+          )
+          .length(8),
+      }),
     }),
-  }),
+  ]),
 });
 export function readSettlement(version: number, body: unknown) {
   if (version === 1) return { ...legacySettled.parse(body), artifact: null };

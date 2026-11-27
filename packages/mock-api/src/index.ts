@@ -10,6 +10,8 @@ import {
   type Envelope,
   type EventName,
   type RadarApi,
+  type RunConfig,
+  type Opportunity,
 } from '@radar/contracts';
 import {
   emptyProjection,
@@ -23,6 +25,7 @@ import {
   opportunityDetail,
   manualTasks,
   discoveryOpportunity,
+  variantRun,
 } from '@radar/core/projection';
 import {
   capability,
@@ -32,6 +35,7 @@ import {
   playbackRunId,
 } from './fixtures.js';
 import { simulateEconomics, seedResearch, currentPin } from './economics.js';
+import { seedTrendOpportunity } from './trends.js';
 export { defaultConfig, fixtureEvents, playbackRunId, workbenchRunId } from './fixtures.js';
 
 export function createMockApi(intervalMs = 1000): RadarApi {
@@ -116,8 +120,25 @@ export function createMockApi(intervalMs = 1000): RadarApi {
         break;
     }
   }
+  function schedule(config: RunConfig, opportunity?: Opportunity) {
+    if (config.market === undefined) config.market = view.marketPreference;
+    const run = newRun(crypto.randomUUID(), config, new Date().toISOString());
+    emit(run.run_id, 'RunScheduled', {
+      ...(opportunity && { new_opportunity: opportunity }),
+      initial_rules: currentPin,
+      workspace_id: current.workspace_id,
+      run,
+      tick: 0,
+      active_ms: config.max_minutes * 60000,
+      deadline_ms: config.max_minutes * 60000,
+      grace_ms: 5000,
+    });
+    emit(run.run_id, 'RulesPinned', currentPin);
+    return structuredClone(getRun(run.run_id));
+  }
   seedResearch(emit, getRun('RUN-0409'), 'legacy');
   seedResearch(emit, getRun('RUN-0410'), 'current');
+  seedTrendOpportunity(emit, getRun);
   return {
     async getOperatingParameters(id, version) {
       return structuredClone(operatingParameters(view, id, version));
@@ -199,19 +220,18 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     async getRun(id) {
       return structuredClone(view.runs.get(id) ?? null);
     },
+    async createVariantRun(runId, index) {
+      const { config, opportunity } = variantRun(view, runId, index);
+      return schedule(config, opportunity);
+    },
     async createRun(input) {
       const config = runConfigSchema.parse(input);
-      if (config.market === undefined) config.market = view.marketPreference;
-      if (config.mode === 'deep_dive') mustGet(view.opportunities, config.opportunity_id);
-      if (config.mode === 'discovery') {
-        const item = discoveryOpportunity(view, config.topic);
-        emit(item.opportunity_id, 'OpportunityRegistered', item);
-        config.opportunity_id = item.opportunity_id;
+      if (config.mode === 'deep_dive') {
+        mustGet(view.opportunities, config.opportunity_id);
+        return schedule(config);
       }
-      const run = newRun(crypto.randomUUID(), config, new Date().toISOString());
-      emit(run.run_id, 'RunCreated', run);
-      emit(run.run_id, 'RulesPinned', currentPin);
-      return structuredClone(getRun(run.run_id));
+      const opportunity = discoveryOpportunity(view, config.topic);
+      return schedule({ ...config, opportunity_id: opportunity.opportunity_id }, opportunity);
     },
     async retryStage(id) {
       getRun(id);

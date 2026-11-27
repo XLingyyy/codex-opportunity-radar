@@ -17,6 +17,7 @@ import {
   type EventName,
   type MarketPreference,
   type ParameterSnapshot,
+  type Opportunity,
   type RunConfigInput,
   type RunState,
   type StageState,
@@ -33,6 +34,7 @@ import {
 import {
   contentHash,
   measureCoverage,
+  trendCoverage,
   evaluateRound,
   researchEvidence,
   snapshotItem,
@@ -53,12 +55,17 @@ import { validateOutput } from './validation.js';
 type Stage = Binding['stage_id'];
 export const workOrderUntrustedFields = Object.freeze([
   'subject',
+  'subject.variant_hypothesis',
   'evidence[*].excerpt',
   'evidence[*].context',
   'evidence[*].locator',
   'evidence[*].source_url',
   'evidence[*].model_proposal',
   'evidence[*].model_proposal.proposed_claim',
+  'evidence[*].model_proposal.buyer_voice',
+  'evidence[*].model_proposal.transaction_fields',
+  'evidence[*].model_proposal.platform_counter',
+  'evidence[*].model_proposal.claimed_published_at',
   'artifacts',
   'previous_attempt',
   'claims',
@@ -70,10 +77,18 @@ export const workOrderUntrustedFields = Object.freeze([
   'gaps',
 ]);
 export interface WorkOrder extends AttemptPlan {
+  trend_window?: ScheduledRun['run']['trend_window'];
+  discovery_lens?: import('@radar/contracts').DiscoveryLens;
   market?: MarketPreference | null;
   allowed_metrics?: typeof allowedEditorMetrics;
   previous_validation?: { attempt_id: string; failures: string[] };
-  subject?: { topic: string | null } | { opportunity_id: string };
+  subject?:
+    | { topic: string | null }
+    | {
+        opportunity_id: string;
+        topic?: string;
+        variant_hypothesis?: Opportunity['variant_hypothesis'];
+      };
   untrusted_fields: string[];
   mode: 'deep_dive' | 'discovery';
   limits: { active_ms: number; run_ms: number; max_rounds: number };
@@ -201,16 +216,25 @@ export class Scheduler {
       throw new Error('Scheduler closed or workspace unavailable');
     return this.writers[workspace]!;
   }
-  start(workspace: string, input: RunConfigInput, budget: Budgets = {}) {
+  start(workspace: string, input: RunConfigInput, budget: Budgets = {}, opportunity?: Opportunity) {
     const config = runConfigSchema.parse(input);
     const writer = this.writer(workspace);
     const view = this.view(writer).view;
     if (config.market === undefined) config.market = view.marketPreference;
     const run = newRun(randomUUID(), config, new Date().toISOString());
-    if (config.mode === 'deep_dive') mustGet(view.opportunities, config.opportunity_id);
+    if (
+      opportunity &&
+      (config.opportunity_id !== opportunity.opportunity_id ||
+        view.opportunities.has(opportunity.opportunity_id) ||
+        [...view.opportunities.values()].some((o) => o.short_code === opportunity.short_code))
+    )
+      throw new Error('Invalid new opportunity');
+    if (config.mode === 'deep_dive' && !opportunity)
+      mustGet(view.opportunities, config.opportunity_id);
     const initial_rules = loadRules(writer.directory);
     emit(writer, run.run_id, 'RunScheduled', {
       initial_rules,
+      ...(opportunity && { new_opportunity: opportunity }),
       workspace_id: workspace,
       run,
       tick: this.now(),
@@ -368,6 +392,7 @@ export class Scheduler {
         results,
         rules: results.pin!.rules,
         mode: current.run.config.mode,
+        trend_window: current.run.trend_window,
         evidence: [...allowed].map((id) => snapshotItem(mustGet(state.view.evidence, id))),
       });
       emit(writer, b.run_id, 'OutputValidated', {
@@ -484,7 +509,7 @@ export class Scheduler {
     const { coverage, gaps } = measureCoverage(evidence, current.run.config.targets);
     emit(writer, current.run.run_id, 'RunCancelled', {
       reason,
-      coverage,
+      coverage: { ...coverage, ...trendCoverage(current, evidence) },
       coverage_met: gaps.length === 0,
     });
   }
@@ -687,9 +712,14 @@ export class Scheduler {
       return true;
     }
     if (run.state === 'digesting' || run.state === 'launch-research') {
-      if (run.stages[run.state] === 'running')
+      const vetoed = !!run.research?.card?.compliance_veto;
+      if (run.stages[run.state] === 'running' && (run.state === 'digesting' || !vetoed))
         return this.stage(writer, current, run.state, schedule);
-      const next = run.state === 'digesting' ? 'launch-research' : 'awaiting-decision';
+      if (vetoed && run.stages['launch-research'] !== 'skipped') {
+        change(writer, current, 'launch-research', 'skipped', run.state);
+        return true;
+      }
+      const next = run.state === 'digesting' && !vetoed ? 'launch-research' : 'awaiting-decision';
       change(writer, current, next, 'running', next);
       return true;
     }
@@ -839,8 +869,18 @@ export class Scheduler {
     const previous = current.attempts
       .filter((a) => sameJob(a, binding, round) && a.failures?.length)
       .at(-1);
+    const opportunity =
+      current.run.config.mode === 'deep_dive'
+        ? mustGet(view.opportunities, current.run.config.opportunity_id)
+        : null;
     const order: Omit<WorkOrder, 'token'> = {
       limits,
+      ...(role !== 'researcher' && {
+        trend_window: current.run.trend_window,
+        ...(current.run.config.mode === 'discovery' && {
+          discovery_lens: current.run.config.discovery_lens,
+        }),
+      }),
       ...(!recalculate &&
         previous && {
           previous_validation: {
@@ -858,6 +898,7 @@ export class Scheduler {
         slice: surferSlice(
           current.run.workers.findIndex((w) => w.worker_id === worker),
           current.run.workers.length,
+          current.run.config.mode === 'discovery' ? current.run.config.discovery_lens : undefined,
         ),
       }),
       ...((role === 'reviewer' || role === 'editor') && {
@@ -897,7 +938,13 @@ export class Scheduler {
       subject:
         current.run.config.mode === 'discovery'
           ? { topic: current.run.config.topic || null }
-          : { opportunity_id: current.run.config.opportunity_id },
+          : {
+              opportunity_id: current.run.config.opportunity_id,
+              ...(opportunity?.variant_hypothesis && {
+                topic: opportunity.title,
+                variant_hypothesis: opportunity.variant_hypothesis,
+              }),
+            },
       binding,
       evidence,
       artifacts,

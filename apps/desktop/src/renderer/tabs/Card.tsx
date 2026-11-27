@@ -1,8 +1,9 @@
 import { ArrowRight, Calendar, CircleAlert } from 'lucide-react';
-import type { Run } from '@radar/contracts';
+import type { RadarApi, Run } from '@radar/contracts';
 import { NUMBER_KIND } from '../labels';
 import { Chip, Empty } from '../ui';
 import type { TabId } from '../OpportunityView';
+import { BuyerMotives, CompliantVariants, TrendWindow, VetoNotice } from './Insights';
 
 type NumberRecord = NonNullable<NonNullable<Run['research']>['card']>['numbers'][number];
 
@@ -103,19 +104,23 @@ export function ScoreBreakdown({
 }
 
 export function CardTab({
+  api,
   run,
   title,
   canApprove,
   currentDecision,
   onDecision,
   onTab,
+  onOpenOpportunity,
 }: {
+  api: RadarApi;
   run: Run;
   title: string;
   canApprove: boolean;
   currentDecision: 'approve' | 'pause' | 'abandon' | null;
   onDecision: (a: 'approve' | 'pause' | 'abandon') => void;
   onTab: (t: TabId) => void;
+  onOpenOpportunity: (opportunityId: string) => void;
 }) {
   const card = run.research?.card;
   if (!card) return <Empty>机会卡还没有生成。整理阶段完成后会出现在这里。</Empty>;
@@ -135,10 +140,13 @@ export function CardTab({
           </Chip>
         </div>
       </section>
+      {card.compliance_veto && <VetoNotice veto={card.compliance_veto} />}
       <section>
         <h3>一句话</h3>
         <p className="lead">{card.summary}</p>
       </section>
+      {card.buyer_motives && <BuyerMotives groups={card.buyer_motives} />}
+      {card.trend && <TrendWindow trend={card.trend} />}
       {card.dimensions && (
         <section>
           <h3>评分明细</h3>
@@ -172,6 +180,14 @@ export function CardTab({
           </li>
         </ul>
       </section>
+      {card.compliant_variants && card.compliant_variants.length > 0 && (
+        <CompliantVariants
+          api={api}
+          run={run}
+          variants={card.compliant_variants}
+          onOpenOpportunity={onOpenOpportunity}
+        />
+      )}
       <section>
         <h3>最关键的缺口与最便宜的验证</h3>
         <div className="notice notice-amber">
@@ -188,7 +204,7 @@ export function CardTab({
           </button>
         ) : (
           <span className="muted" style={{ marginRight: 'auto' }}>
-            落地方案：尚未生成
+            {card.compliance_veto ? '落地方案：因合规否决未调研' : '落地方案：尚未生成'}
           </span>
         )}
         <button
@@ -209,13 +225,15 @@ export function CardTab({
         </button>
         <button
           className="btn btn-primary"
-          disabled={!canApprove || currentDecision === 'approve'}
+          disabled={!canApprove || currentDecision === 'approve' || !!card.compliance_veto}
           title={
             currentDecision === 'approve'
               ? '已登记为批准'
-              : canApprove
-                ? undefined
-                : '最近一次运行走到“决策”阶段后才能批准'
+              : card.compliance_veto
+                ? '这个做法被合规否决，不能批准试验'
+                : canApprove
+                  ? undefined
+                  : '最近一次运行走到“决策”阶段后才能批准'
           }
           onClick={() => onDecision('approve')}
         >

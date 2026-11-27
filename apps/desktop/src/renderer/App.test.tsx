@@ -211,4 +211,54 @@ describe('renderer with the synthetic mock API', () => {
     expect(screen.getAllByText('未知 · 按 0 分计').length).toBeGreaterThan(0);
     expect(screen.getByText(/参评维度共 85 分/)).toBeTruthy();
   });
+
+  it('shows the compliance veto, buyer motives, trend window and starts a variant run', async () => {
+    window.location.hash = '#op/OR-6E05/card';
+    const base = createMockApi();
+    const created: [string, number][] = [];
+    window.radar = {
+      ...base,
+      createVariantRun: async (runId, index) => {
+        created.push([runId, index]);
+        return base.createVariantRun(runId, index);
+      },
+    };
+    render(<App />);
+    expect(await screen.findByText(/这个做法被否决/)).toBeTruthy();
+    expect(document.querySelector('.veto')?.textContent).toContain('知识产权');
+    expect(screen.getByText('为什么有人买')).toBeTruthy();
+    expect(screen.getByText('买家原话')).toBeTruthy();
+    expect(screen.getByText('热点触发与窗口')).toBeTruthy();
+    const header = document.querySelector('.op-head') as HTMLElement;
+    const approve = within(header).getByRole('button', { name: '批准' }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    expect(approve.title).toBe('这个做法被合规否决，不能批准试验');
+    const start = screen.getAllByRole('button', { name: '以此新建深挖运行' })[0]!;
+    fireEvent.click(start);
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]![1]).toBe(0);
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: '新游戏剧情录屏转售（合成案例）' })).toBeNull(),
+    );
+  });
+
+  it('passes the chosen discovery lens when creating a discovery run', async () => {
+    window.location.hash = '#new';
+    const base = createMockApi();
+    const configs: unknown[] = [];
+    window.radar = {
+      ...base,
+      createRun: async (config) => {
+        configs.push(config);
+        return base.createRun(config);
+      },
+    };
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '发现新机会' }));
+    fireEvent.click(screen.getByRole('button', { name: '热点驱动' }));
+    expect(screen.getByText(/最近两周的新发布/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '开始运行' }));
+    await waitFor(() => expect(configs).toHaveLength(1));
+    expect(configs[0]).toMatchObject({ mode: 'discovery', discovery_lens: 'trend' });
+  });
 });

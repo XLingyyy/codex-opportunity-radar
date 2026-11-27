@@ -96,7 +96,10 @@ export function scopedLaunchIds(
       }
     }
   }
-  walkObjects(results.card, collect);
+  if (results.card) {
+    const { trend, compliant_variants, ...launchInputs } = results.card;
+    walkObjects(launchInputs, collect);
+  }
   if (variant === 'd2') walkObjects(results.d1, collect);
   return [...ids];
 }
@@ -195,12 +198,25 @@ export function projectResearch(run: Run, r: Results): Research | null {
   const grade = rules.grades.find((g) => score >= g.min_score)!.grade;
   const recommendable =
     !!editor &&
+    !Object.values(review?.output.veto ?? {}).some((v) => v.result === 'fail') &&
     r.revealed === true &&
     review?.mode === 'independent' &&
     review.output.verdict === 'supports_action' &&
     score >= rules.recommendation.min_score &&
     editor.evidence_level.level >= rules.recommendation.min_evidence_level &&
     Object.values(editor.veto).every((v) => v.result === 'pass');
+  const vetoItems =
+    review && r.revealed
+      ? Object.entries(review.output.veto).flatMap(([k, v]) => {
+          const key = k as keyof ReviewerOutput['veto'];
+          return v.result === 'fail'
+            ? [{ key, rule: rules.veto_checks[key], reason: v.note, basis: v.basis }]
+            : [];
+        })
+      : [];
+  const trigger =
+    editor?.trend && run.evidence.find((e) => e.evidence_id === editor.trend!.evidence_id);
+  const visible = trigger?.published_at_claimed ?? trigger?.received_at;
   const formal = (local: string) => r.host!.result + '-' + local;
   return {
     snapshot_id: r.snapshot.id,
@@ -237,6 +253,60 @@ export function projectResearch(run: Run, r: Results): Research | null {
       : null,
     card: editor
       ? {
+          buyer_motives: [
+            ...(r.host
+              ? [
+                  { role: 'host' as const, candidate: null, motives: r.host.output.buyer_motives },
+                  ...r.host.output.candidates.map((c) => ({
+                    role: 'host' as const,
+                    candidate: c.title,
+                    motives: c.buyer_motives,
+                  })),
+                ]
+              : []),
+            ...(r.revealed && review
+              ? [
+                  {
+                    role: 'reviewer' as const,
+                    candidate: null,
+                    motives: review.output.buyer_motives,
+                  },
+                ]
+              : []),
+          ],
+          trend:
+            trigger && visible && editor.trend
+              ? {
+                  ...editor.trend,
+                  trigger: trigger.title,
+                  visible_at: visible,
+                  time_source: trigger.published_at_claimed ? 'page_claimed' : 'program_receipt',
+                  status: 'inferred',
+                }
+              : null,
+          compliance_veto: vetoItems.length
+            ? {
+                message:
+                  editor.evidence_level.level >= 'E2'
+                    ? '需求存在，但这个做法被否决。'
+                    : '付费需求尚待核实，这个做法被否决。',
+                items: vetoItems,
+              }
+            : null,
+          compliant_variants: [
+            ...(r.host?.output.compliant_variants ?? []),
+            ...editor.compliant_variants,
+          ]
+            .filter((v) => vetoItems.every(({ key }) => v.avoids.includes(key)))
+            .filter(
+              (v, i, all) =>
+                all.findIndex(
+                  (other) =>
+                    other.offering === v.offering &&
+                    other.payer === v.payer &&
+                    other.rationale === v.rationale,
+                ) === i,
+            ),
           summary: editor.summary,
           grade,
           score,

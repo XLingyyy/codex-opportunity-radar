@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { defaultConfig, fixtureEvents } from '@radar/mock-api';
+import { createMockApi, defaultConfig, fixtureEvents } from '@radar/mock-api';
 import { eventPayloads } from '@radar/contracts';
 import { WorkspaceWriter } from '@radar/core';
 import { BackendError, capabilityGates } from '@radar/codex-backend';
@@ -191,6 +191,48 @@ it('gates creation, links discovery, enforces global slots and isolates live sub
   listener.mockClear();
   await host.recordDecision({ opportunity_id: item!.opportunity_id, action: 'pause' });
   expect(listener).not.toHaveBeenCalled();
+});
+it('creates a variant and its deep dive atomically through the gated desktop API', async () => {
+  const mock = createMockApi();
+  const parent = (await mock.getRun('RUN-T11'))!;
+  const parentOpportunity = (await mock.getOpportunity(parent.config.opportunity_id!))!.opportunity;
+  const writer = WorkspaceWriter.open(path!);
+  writer.append({
+    event_type: 'OpportunityRegistered',
+    stream_id: parentOpportunity.opportunity_id,
+    payload: parentOpportunity,
+    idempotency_key: 'parent',
+  });
+  writer.append({
+    event_type: 'RunCreated',
+    stream_id: parent.run_id,
+    payload: parent,
+    idempotency_key: 'run',
+  });
+  writer.close();
+  await host.openWorkspace(dialog);
+  await expect(host.createVariantRun(parent.run_id, 0)).rejects.toThrow('完成检查');
+  report.checks.forEach((c) => {
+    c.result = 'pass';
+  });
+  report.enabled = capabilityGates(report.checks);
+  await expect(host.createVariantRun(parent.run_id, 1)).rejects.toThrow();
+  expect(await host.listOpportunities()).toHaveLength(1);
+  const child = await host.createVariantRun(parent.run_id, 0);
+  expect(child).toMatchObject({ config: { mode: 'deep_dive' }, research: null, evidence: [] });
+  expect(start).toHaveBeenCalledWith(
+    expect.objectContaining({
+      binding: expect.objectContaining({ run_id: child.run_id }),
+      subject: expect.objectContaining({
+        variant_hypothesis: parent.research!.card!.compliant_variants![0],
+      }),
+      evidence: [],
+      artifacts: [],
+    }),
+  );
+  expect(
+    (await host.getOpportunity(parentOpportunity.opportunity_id))?.opportunity.latest_run_id,
+  ).toBe(parent.run_id);
 });
 it('validates pending redacted material, records decisions and only logs IDs and event types', async () => {
   const writer = WorkspaceWriter.open(path!);

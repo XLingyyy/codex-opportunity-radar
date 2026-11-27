@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { readFileSync } from 'node:fs';
 import {
   bindingSchema,
+  toolInputs,
+  scheduleEvents,
   attemptFailureSchema,
   roleSchemas,
   newRun,
@@ -24,6 +26,7 @@ import {
   jsonVersion,
   type WorkOrder,
 } from '@radar/core';
+import { intakeAssessment } from '../src/assessment.js';
 import { numericMentions } from '../src/numeric-text.js';
 import { economicsInputGuide } from '../src/economics-inputs.js';
 import { computeFormula } from '../src/metrics.js';
@@ -662,4 +665,250 @@ it('reads earlier settled reviewer questions without modifying the event or acce
   expect(read.artifact).toMatchObject({ output: { questions: reviewer.questions } });
   expect(event.artifact.output.questions[0]).not.toHaveProperty('assumptions');
   expect(check({ role: 'reviewer' }, old).artifact).toBeNull();
+});
+
+it('pins the combined lens across the Beijing date boundary and accepts earlier scheduled runs', () => {
+  const config = { ...defaultConfig(), mode: 'discovery' as const };
+  const run = newRun('run', config, '2026-01-31T16:00:00Z');
+  expect(run.config).toMatchObject({ discovery_lens: 'combined' });
+  expect(run.trend_window).toEqual({
+    start_date: '2026-01-19',
+    end_date: '2026-02-01',
+    days: 14,
+    timezone: 'Asia/Shanghai',
+  });
+  const { trend_window, ...old } = run;
+  const legacy = scheduleEvents.RunScheduled.parse({
+    run: { ...old, config },
+    workspace_id: 'ws',
+    tick: 0,
+    active_ms: 1,
+    deadline_ms: 1,
+    grace_ms: 0,
+  });
+  expect(legacy.run.config).not.toHaveProperty('discovery_lens');
+  expect(legacy.run).not.toHaveProperty('trend_window');
+  expect(surferSlice(0, 1, 'combined').cells).toHaveLength(40);
+  expect(surferSlice(0, 1, 'demand').query_roles).not.toContain('recent_trend');
+});
+it.each(['host', 'reviewer'] as const)(
+  'binds %s motives to buyer words, source attribution and nonempty assumptions',
+  (role) => {
+    const b = { role };
+    const quote = '求现成的';
+    const motive = {
+      category: 'convenience',
+      status: 'source_statement_checked',
+      evidence_id: 'E1',
+      quote,
+      assumption: null,
+    };
+    const raw = role === 'host' ? host : reviewer;
+    const source = {
+      ...evidence[0]!,
+      excerpt: quote,
+      model_proposal: {
+        proposed_type: 'explicit_paid_request' as const,
+        buyer_voice: { quote, kind: 'reason' as const },
+      },
+    };
+    const context = { ...ctx(b), evidence: [source] };
+    const valid = (m: object) =>
+      validateOutput({ ...raw, buyer_motives: [{ ...motive, ...m }] }, context).artifact;
+    expect(valid({})).not.toBeNull();
+    for (const patch of [
+      { evidence_id: 'foreign' },
+      { quote: '无此原话' },
+      { quote: ' ' },
+      { status: 'inferred' },
+      { status: 'inferred', assumption: ' ' },
+    ])
+      expect(valid(patch)).toBeNull();
+    expect(valid({ status: 'inferred', assumption: '假设对方希望节省时间' })).not.toBeNull();
+    expect(
+      validateOutput(
+        { ...raw, buyer_motives: [motive] },
+        {
+          ...context,
+          evidence: [
+            {
+              ...source,
+              model_proposal: { ...source.model_proposal, buyer_voice: { quote, kind: 'other' } },
+            },
+          ],
+        },
+      ).artifact,
+    ).toBeNull();
+  },
+);
+it.each(['reviewer', 'editor'] as const)(
+  'caps %s payment grades using only cited payment evidence',
+  (role) => {
+    const raw = role === 'reviewer' ? reviewer : editor;
+    const review = structuredClone(results.review!);
+    review.output.evidence_level.level = 'E3';
+    const valid = (
+      level: string,
+      p: NonNullable<ValidationInput['evidence'][number]['model_proposal']>,
+    ) =>
+      validateOutput(
+        { ...raw, evidence_level: { ...raw.evidence_level, level, basis: ['E1'] } },
+        {
+          ...ctx({ role }),
+          results: { ...results, review },
+          evidence: [
+            {
+              ...evidence[0]!,
+              excerpt: '原创攻略 ' + (p.platform_counter?.display ?? '实付12元'),
+              model_proposal: p,
+            },
+          ],
+        },
+      ).artifact;
+    const sales = {
+      proposed_type: 'platform_sales' as const,
+      platform_counter: { kind: 'units_sold' as const, display: '已售 83 件' },
+    };
+    expect(valid('E2', sales)).not.toBeNull();
+    expect(valid('E3', sales)).toBeNull();
+    expect(
+      valid('E2', { ...sales, platform_counter: { kind: 'units_sold', display: '已售 0 件' } }),
+    ).toBeNull();
+    for (const proposed_type of [
+      'trend_trigger',
+      'seller_offer',
+      'seller_claim',
+      'pain_signal',
+    ] as const)
+      expect(valid('E2', { proposed_type })).toBeNull();
+    expect(valid('E3', { proposed_type: 'buyer_budget' })).toBeNull();
+    expect(valid('E3', { proposed_type: 'reported_transaction' })).toBeNull();
+    const assessment = intakeAssessment('E1');
+    assessment.provenance_status = 'independent';
+    const independent = () =>
+      validateOutput(
+        { ...raw, evidence_level: { ...raw.evidence_level, level: 'E3', basis: ['E1'] } },
+        {
+          ...ctx({ role }),
+          results: { ...results, review },
+          evidence: [
+            {
+              ...evidence[0]!,
+              model_proposal: { proposed_type: 'reported_transaction' },
+              assessment,
+            },
+          ],
+        },
+      ).artifact;
+    expect(independent()).toBeNull();
+    Object.assign(assessment, {
+      semantic_status: 'assessed',
+      assessed_type: 'reported_transaction',
+      quote_match_status: 'matched',
+    });
+    expect(independent()).not.toBeNull();
+    expect(
+      valid('E3', {
+        proposed_type: 'reported_transaction',
+        transaction_fields: { offering: '原创攻略', payment: '实付12元' },
+      }),
+    ).not.toBeNull();
+  },
+);
+it('requires a dated trigger within the pinned window, and prevents a page count from becoming a sales forecast', () => {
+  const window = newRun('run', defaultConfig(), '2026-01-31T16:00:00Z').trend_window!;
+  const input = { ...ctx({ role: 'editor' }), trend_window: window };
+  const trend = { evidence_id: 'E1', window_status: 'possibly_over' };
+  const trigger = {
+    ...evidence[0]!,
+    received_at: '2026-02-01T12:00:00+08:00',
+    model_proposal: { proposed_type: 'trend_trigger' as const },
+  };
+  const validate = (e: ValidationInput['evidence'][number]) =>
+    validateOutput({ ...editor, trend }, { ...input, evidence: [e] }).artifact;
+  expect(validate(trigger)).not.toBeNull();
+  expect(
+    validate({
+      ...trigger,
+      model_proposal: {
+        ...trigger.model_proposal,
+        claimed_published_at: '2026-01-18T12:00:00+08:00',
+      },
+    }),
+  ).toBeNull();
+  expect(validate({ ...trigger, received_at: undefined })).toBeNull();
+  expect(validate({ ...trigger, model_proposal: { proposed_type: 'seller_offer' } })).toBeNull();
+  const sales = {
+    ...evidence[0]!,
+    excerpt: '已售 83 件',
+    model_proposal: {
+      proposed_type: 'platform_sales' as const,
+      platform_counter: { kind: 'units_sold' as const, display: '已售 83 件' },
+    },
+  };
+  const record = {
+    ...computeFormula('reachable_orders_v1', []),
+    kind: 'observed',
+    estimate: 83,
+    metric: 'reachable_demand',
+    evidence_refs: ['E1'],
+    missing_inputs: [],
+  };
+  const result = validateOutput({ ...editor, numbers: [record] }, { ...input, evidence: [sales] });
+  expect(result.artifact).toBeNull();
+  expect(result.checks).toContainEqual({
+    name: 'structure',
+    passed: false,
+    detail: 'numbers[0]: trend or platform count cannot supply a business metric',
+  });
+  for (const summary of ['已售 99 件', '99 sold', '９９ buyers'])
+    expect(
+      validateOutput({ ...editor, summary }, { ...input, evidence: [sales] }).artifact,
+    ).toBeNull();
+});
+it('checks counter labels and literal evidence at intake', () => {
+  const parse = (p: object) =>
+    toolInputs.submit_evidence.safeParse({
+      idempotency_key: 'probe',
+      source_url: 'https://example.org/demo',
+      excerpt: '83 人付款',
+      locator: '平台计数栏',
+      language: 'zh',
+      reason_refs: [],
+      proposed_type: 'platform_sales',
+      ...p,
+    }).success;
+  expect(parse({ platform_counter: { kind: 'payers', display: '83 人付款' } })).toBe(true);
+  for (const p of [
+    {},
+    { platform_counter: { kind: 'units_sold', display: '83 人付款' } },
+    { platform_counter: { kind: 'payers', display: '99 人付款' } },
+    { platform_counter: { kind: 'payers', display: '3 人付款' } },
+    { proposed_type: 'explicit_paid_request', buyer_voice: { kind: 'reason', quote: '我想省事' } },
+  ])
+    expect(parse(p)).toBe(false);
+});
+it('rejects numbers and inherited evaluations on variants from either author', () => {
+  const variant = {
+    status: 'unverified',
+    payer: '玩家',
+    offering: '原创攻略',
+    avoids: ['ip'],
+    rationale: '自行撰写。',
+  };
+  for (const role of ['host', 'editor'] as const) {
+    const raw = role === 'host' ? host : editor;
+    const valid = (patch: object) =>
+      check({ role }, { ...raw, compliant_variants: [{ ...variant, ...patch }] }).artifact;
+    expect(valid({})).not.toBeNull();
+    for (const patch of [
+      { payer: '３位买家' },
+      { offering: '十条路线' },
+      { rationale: '预计售出23件' },
+      { score: 88 },
+      { evidence_level: 'E2' },
+      { recommendable: true },
+    ])
+      expect(valid(patch)).toBeNull();
+  }
 });

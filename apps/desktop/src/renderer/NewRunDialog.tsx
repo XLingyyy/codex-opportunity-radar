@@ -74,6 +74,7 @@ export function NewRunDialog({
     preset.opportunityId ?? opportunities[0]?.opportunity_id ?? '',
   );
   const [topic, setTopic] = useState('');
+  const [lens, setLens] = useState<'combined' | 'trend' | 'demand'>('combined');
   // default: inherit the workspace preference; custom: override for this run; none: no market.
   const [marketMode, setMarketMode] = useState<'default' | 'custom' | 'none'>('default');
   const [workspaceMarket, setWorkspaceMarket] = useState<MarketPreference | null>(null);
@@ -133,7 +134,12 @@ export function NewRunDialog({
     const input: RunConfigInput =
       mode === 'deep_dive'
         ? { mode, opportunity_id: opportunityId, ...common }
-        : { mode, ...(topic.trim() ? { topic: topic.trim() } : {}), ...common };
+        : {
+            mode,
+            ...(topic.trim() ? { topic: topic.trim() } : {}),
+            discovery_lens: lens,
+            ...common,
+          };
     const parsed = runConfigSchema.safeParse(input);
     if (!parsed.success) {
       setError('参数不完整或超出范围。');
@@ -201,6 +207,30 @@ export function NewRunDialog({
               maxLength={500}
               onChange={(e) => setTopic(e.target.value)}
             />
+          )}
+          {mode === 'discovery' && (
+            <>
+              <div className="segmented" role="group" aria-label="发现视角">
+                {(
+                  [
+                    ['combined', '综合'],
+                    ['trend', '热点驱动'],
+                    ['demand', '需求驱动'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button key={id} aria-pressed={lens === id} onClick={() => setLens(id)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="secondary">
+                {lens === 'trend'
+                  ? '优先找最近两周的新发布、新游戏、社会事件等热点，以及围绕它冒出来的付费需求。'
+                  : lens === 'demand'
+                    ? '只按求购、痛点、竞争、替代等常规线索找需求，不专门找热点。'
+                    : '常规需求线索加上最近两周的热点，两者都看。'}
+              </p>
+            </>
           )}
         </div>
       </div>

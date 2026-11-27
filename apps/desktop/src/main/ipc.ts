@@ -126,6 +126,12 @@ export function registerIpc(
     (_, id) => api.getOpportunity(id),
   );
   handle(C.getRun, run, runSchema.nullable(), (_, id) => api.getRun(id));
+  handle(
+    C.createVariantRun,
+    z.tuple([id, z.number().int().min(0).max(9)]),
+    runSchema,
+    (_, runId, index) => api.createVariantRun(runId, index),
+  );
   handle(C.createRun, z.tuple([runConfigSchema]), runSchema, (_, config) => api.createRun(config));
   handle(C.retryStage, run, runSchema, (_, id) => api.retryStage(id));
   handle(C.cancelRun, run, runSchema, (_, id) => api.cancelRun(id));

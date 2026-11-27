@@ -1467,3 +1467,88 @@ textarea.input {
 .dim-deferred .dim-name {
   color: var(--text-2);
 }
+
+/* T11: veto, buyer motives, trend window, compliant variants */
+.veto {
+  border: 1px solid var(--red-line);
+  background: var(--red-soft);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+}
+.veto-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--red);
+  margin-bottom: 8px;
+}
+.veto ul {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+.veto li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 0;
+}
+.motive-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+.motive-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+.motive-group h4 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+.motive-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.motive-group li {
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+.motive-group li:first-child {
+  border-top: none;
+}
+.motive-group blockquote {
+  margin: 6px 0 2px;
+  font-size: 14px;
+}
+.trend {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.trend p {
+  margin: 0 0 4px;
+}
+.variants {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.variants li {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+.variants p {
+  margin: 4px 0;
+}
+.variant-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}

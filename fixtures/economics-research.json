@@ -26,12 +26,15 @@
       "conflicts": [],
       "follow_ups": [],
       "candidates": [],
+      "buyer_motives": [],
+      "compliant_variants": [],
       "risk_signals": []
     }
   },
   {
     "role": "reviewer",
     "output": {
+      "buyer_motives": [],
       "questions": [
         {
           "topic": "payer",
@@ -158,6 +161,8 @@
   {
     "role": "editor",
     "output": {
+      "trend": null,
+      "compliant_variants": [],
       "summary": "证据不足，暂不能判断",
       "payer": {
         "statement": "待核对",

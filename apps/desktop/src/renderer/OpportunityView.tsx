@@ -54,6 +54,7 @@ export function OpportunityView({
   tasks,
   onManual,
   onChanged,
+  onOpenOpportunity,
   initialTab,
   initialRunId,
 }: {
@@ -62,6 +63,7 @@ export function OpportunityView({
   tasks: ManualTaskView[];
   onManual: (taskId?: string) => void;
   onChanged: () => Promise<void>;
+  onOpenOpportunity: (opportunityId: string) => void;
   initialTab?: TabId;
   initialRunId?: string;
 }) {
@@ -141,7 +143,8 @@ export function OpportunityView({
   // Approval follows the opportunity's latest run, whichever run is being viewed.
   const latestRun = detail.runs.find((r) => r.run_id === opportunity.latest_run_id);
   const decisionStage = latestRun?.stages['awaiting-decision'];
-  const canApprove = decisionStage === 'running' || decisionStage === 'completed';
+  const vetoed = !!latestRun?.research?.card?.compliance_veto;
+  const canApprove = (decisionStage === 'running' || decisionStage === 'completed') && !vetoed;
   const latestDecision = detail.decisions.at(-1);
 
   return (
@@ -162,7 +165,9 @@ export function OpportunityView({
                   current
                     ? `已登记为${ACTION_LABEL[action]}`
                     : blocked
-                      ? '最近一次运行走到“决策”阶段后才能批准'
+                      ? vetoed
+                        ? '这个做法被合规否决，不能批准试验'
+                        : '最近一次运行走到“决策”阶段后才能批准'
                       : undefined
                 }
                 onClick={() => setDecision(action)}
@@ -240,12 +245,14 @@ export function OpportunityView({
             {tab === 'review' && <ReviewPanel research={run.research} standalone />}
             {tab === 'card' && (
               <CardTab
+                api={api}
                 run={run}
                 title={opportunity.title}
                 canApprove={canApprove}
                 currentDecision={latestDecision?.action ?? null}
                 onDecision={setDecision}
                 onTab={setTab}
+                onOpenOpportunity={onOpenOpportunity}
               />
             )}
             {tab === 'launch' && <LaunchTab run={run} />}
@@ -323,6 +330,7 @@ const STATE_TEXT: Record<string, string> = {
   skipped: '已跳过',
 };
 
+const LENS_LABEL = { combined: '综合', trend: '热点驱动', demand: '需求驱动' } as const;
 const ACTION_LABEL = { approve: '批准', pause: '暂停', abandon: '放弃' } as const;
 const DECISION_STATUS = { approve: '已批准试验', pause: '已暂停', abandon: '已放弃' } as const;
 const DECISION_TONE = { approve: 'green', pause: 'gray', abandon: 'red' } as const;
@@ -496,7 +504,16 @@ function RunInfo({
           <span className="mono">{run.run_id}</span>
         )}
       </span>
-      <span className="bullet">{run.config.mode === 'deep_dive' ? '深挖模式' : '发现模式'}</span>
+      <span className="bullet">
+        {run.config.mode === 'deep_dive'
+          ? '深挖模式'
+          : `发现模式 · ${LENS_LABEL[run.config.discovery_lens ?? 'combined']}`}
+      </span>
+      {run.trend_window && (
+        <span className="bullet" title="本次运行固定的热点窗口（北京时间）">
+          热点窗口 {run.trend_window.start_date} 至 {run.trend_window.end_date}
+        </span>
+      )}
       <span className="bullet">开始于 {formatClock(run.started_at)}</span>
       <span className="bullet" title="本次运行固定使用的调研偏好">
         市场：{marketSummary(run.config.market)}

@@ -196,6 +196,10 @@ function Workbench({
               tasks={tasks}
               onManual={(taskId) => setView({ kind: 'manual', taskId })}
               onChanged={refresh}
+              onOpenOpportunity={async (id) => {
+                await refresh();
+                setView({ kind: 'opportunity', id });
+              }}
             />
           ) : (
             <Empty>还没有机会。用“发现模式”开始第一轮调研。</Empty>

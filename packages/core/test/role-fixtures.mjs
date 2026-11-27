@@ -42,10 +42,13 @@ export function roleFixture(order) {
       conflicts: [],
       follow_ups: [],
       candidates: [],
+      buyer_motives: [],
+      compliant_variants: [],
       risk_signals: [],
     };
   if (role === 'reviewer')
     return {
+      buyer_motives: [],
       questions: reviewTopics.options.map((topic) => ({
         topic,
         judgment: '尚需核对',
@@ -68,6 +71,8 @@ export function roleFixture(order) {
     };
   if (role === 'editor')
     return {
+      compliant_variants: [],
+      trend: null,
       summary: '证据不足，暂不能判断',
       payer: { statement: '待核对', claims: order.claims.map((c) => c.claim_id) },
       offering: { statement: '待核对', claims: [] },

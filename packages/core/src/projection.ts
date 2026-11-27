@@ -27,6 +27,7 @@ export {
   checkParameterVersion,
   requireLegacyEconomics,
   discoveryOpportunity,
+  variantRun,
   opportunityDetail,
   manualTasks,
 } from './workbench.js';
@@ -126,14 +127,23 @@ function updateOpportunity(view: Projection, run: Run, at: string) {
     view.reachedDecision.add(run.run_id);
   const opportunity = mustGet(view.opportunities, run.config.opportunity_id);
   if (opportunity.latest_run_id === run.run_id && !view.decisions.has(opportunity.opportunity_id)) {
-    opportunity.status =
-      run.stages['launch-research'] === 'skipped' && run.surf_result?.coverage_met === false
+    opportunity.status = run.research?.card?.compliance_veto
+      ? '做法被否决'
+      : run.stages['launch-research'] === 'skipped' && run.surf_result?.coverage_met === false
         ? '证据不足'
         : run.config.mode === 'discovery' && ['planned', 'surfing'].includes(run.state)
           ? '发现中'
           : stageLabels[run.state];
     opportunity.updated_at = at;
   }
+}
+function registerOpportunity(view: Projection, item: Opportunity) {
+  if (
+    view.opportunities.has(item.opportunity_id) ||
+    [...view.opportunities.values()].some((o) => o.short_code === item.short_code)
+  )
+    throw new Error('Duplicate opportunity identity');
+  view.opportunities.set(item.opportunity_id, item);
 }
 // Only upcast historical log entries. New grants always pass the strict binding schema.
 export function historicalEvent(event: Envelope): Envelope {
@@ -190,24 +200,23 @@ export function project(view: Projection, event: Envelope): Projection {
       break;
     case 'OpportunityRegistered': {
       const item = eventPayloads.OpportunityRegistered.parse(event.payload);
-      if (
-        view.opportunities.has(item.opportunity_id) ||
-        [...view.opportunities.values()].some(
-          (opportunity) => opportunity.short_code === item.short_code,
-        )
-      )
-        throw new Error('Duplicate opportunity identity');
-      view.opportunities.set(item.opportunity_id, item);
+      registerOpportunity(view, item);
       break;
     }
     case 'RunScheduled':
     case 'RunCreated': {
-      const item =
+      const plan =
         event.event_type === 'RunScheduled'
-          ? eventPayloads.RunScheduled.parse(event.payload).run
-          : eventPayloads.RunCreated.parse(event.payload);
+          ? eventPayloads.RunScheduled.parse(event.payload)
+          : null;
+      const item = plan?.run ?? eventPayloads.RunCreated.parse(event.payload);
       if (item.run_id !== event.stream_id || view.runs.has(item.run_id))
         throw new Error('Invalid run identity');
+      if (plan?.new_opportunity) {
+        if (item.config.opportunity_id !== plan.new_opportunity.opportunity_id)
+          throw new Error('Scheduled opportunity mismatch');
+        registerOpportunity(view, plan.new_opportunity);
+      }
       if (item.config.opportunity_id) {
         mustGet(view.opportunities, item.config.opportunity_id).latest_run_id = item.run_id;
         updateOpportunity(view, item, event.recorded_at);
@@ -470,6 +479,15 @@ export function project(view: Projection, event: Envelope): Projection {
       if (obs.program.run_id !== item.run_id) throw new Error('Evidence stream mismatch');
       view.evidence.set(obs.program.evidence_id, obs);
       item.evidence.push({
+        proposed_type: obs.model_proposal.proposed_type,
+        ...(obs.model_proposal.proposed_type === 'trend_trigger' && {
+          received_at: obs.program.received_at,
+          published_at_claimed: obs.model_proposal.claimed_published_at,
+        }),
+        ...(obs.model_proposal.platform_counter && {
+          platform_counter: obs.model_proposal.platform_counter,
+          sales_notice: '平台展示、未独立核实' as const,
+        }),
         evidence_id: event.event_id,
         title: obs.model_proposal.excerpt.slice(0, 512),
         domain: new URL(obs.model_proposal.source_url).hostname,

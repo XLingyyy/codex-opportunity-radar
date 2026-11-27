@@ -1,4 +1,5 @@
 import { channel, queryRole } from './roles/index.js';
+import type { DiscoveryLens } from './domain.js';
 const channels = {
   forum: '论坛',
   marketplace: '交易平台',
@@ -14,11 +15,20 @@ const queries = {
   competition: '竞争',
   counterevidence: '反证',
   calendar: '日历节点',
+  recent_trend: '近期热点',
 };
-const grid = channel.options.flatMap((c) =>
-  queryRole.options.map((q) => ({ channel: c, query_role: q })),
-);
-export function surferSlice(index: number, count: number) {
+export function surferSlice(index: number, count: number, lens: DiscoveryLens = 'demand') {
+  const roles =
+    lens === 'trend'
+      ? ([
+          'recent_trend',
+          'explicit_buyer',
+          'competition',
+          'free_alternative',
+          'counterevidence',
+        ] as const)
+      : queryRole.options.filter((q) => q !== 'recent_trend' || lens === 'combined');
+  const grid = channel.options.flatMap((c) => roles.map((q) => ({ channel: c, query_role: q })));
   const cells = grid.filter((_, i) => i % count === index);
   if (!cells.length) cells.push(grid[index % grid.length]!);
   return {
@@ -27,8 +37,8 @@ export function surferSlice(index: number, count: number) {
     query_roles: [...new Set(cells.map((c) => c.query_role))],
   };
 }
-export function assignment(index: number, count: number) {
-  const { cells } = surferSlice(index, count);
+export function assignment(index: number, count: number, lens?: DiscoveryLens) {
+  const { cells } = surferSlice(index, count, lens);
   const examples = cells
     .slice(0, 2)
     .map((c) => channels[c.channel] + ' · ' + queries[c.query_role])

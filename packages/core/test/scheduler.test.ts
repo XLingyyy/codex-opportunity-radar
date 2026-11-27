@@ -23,6 +23,8 @@ import {
 import { defaultConfig } from '@radar/mock-api';
 import {
   editorMetrics,
+  roleSchemas,
+  vetoKeys,
   parameterSetSchema,
   launchEconomicsD2Schema,
   evidenceAckSchema,
@@ -631,6 +633,8 @@ it('recovers the first-run discovery timeline after two invalid blind reviews', 
   surfers.forEach((o) => finish(o));
   expect(scheduler.inspect('ws', run).rounds[0]?.coverage).toEqual({
     sources: 49,
+    trend_sources: 0,
+    trend_queries: 0,
     channels: 5,
     buyers: 12,
     counterevidence: 14,
@@ -1109,5 +1113,134 @@ it.skipIf(!existsSync(incidentLog))(
     expect(writer.readFrom(1).slice(0, prefix.length)).toEqual(prefix);
     restart(path);
     expect(scheduler.inspect('ws', run).run).toEqual(final);
+  },
+);
+
+it.each(vetoKeys.options)(
+  'pins trend inputs, keeps review blind and skips public research for a %s veto',
+  (key) => {
+    const base = config();
+    if (base.mode !== 'discovery') throw new Error('Expected discovery fixture');
+    const runId = scheduler.start('ws', { ...base, discovery_lens: 'trend', concurrency: 1 });
+    const surfer = jobs()[0]!;
+    const plan = scheduleEvents.RunScheduled.parse(events('RunScheduled')[0]!.payload);
+    expect(plan.run.config).toMatchObject({ discovery_lens: 'trend' });
+    expect(plan.run.trend_window?.end_date).toBe(
+      new Date(plan.run.started_at).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }),
+    );
+    expect(surfer.slice?.query_roles).toContain('recent_trend');
+    function source(path: string, excerpt: string, fields: Record<string, unknown>) {
+      return evidenceAckSchema.parse(
+        writer.submit(surfer.token, 'submit_evidence', {
+          ...proposal,
+          idempotency_key: path,
+          source_url: 'https://example.org/' + path,
+          excerpt,
+          ...fields,
+        }),
+      ).evidence_id;
+    }
+    const trend = source('trigger', '新章节已上线', { proposed_type: 'trend_trigger' });
+    const quote = '求现成的攻略';
+    const buyer = source('buyer', quote, {
+      proposed_type: 'explicit_paid_request',
+      buyer_voice: { quote, kind: 'reason' },
+    });
+    const sales = source('sales', '已售 86 件', {
+      proposed_type: 'platform_sales',
+      platform_counter: { kind: 'units_sold', display: '已售 86 件' },
+    });
+    function settle(order: WorkOrder, output: unknown) {
+      launcher.live.delete(order.binding.attempt_id);
+      scheduler.settle('ws', order.binding.attempt_id, 'completed', output);
+    }
+    const report = roleSchemas.surfer.parse(roleFixture(surfer));
+    report.queries.push({
+      text: '近期发布',
+      query_role: 'recent_trend',
+      channel: 'official',
+      result: 'evidence_submitted',
+      evidence_ids: [trend],
+    });
+    settle(surfer, report);
+    const host = jobs()[0]!;
+    const h = roleSchemas.host.parse(roleFixture(host));
+    const motive = {
+      category: 'convenience',
+      status: 'source_statement_checked',
+      quote,
+      evidence_id: buyer,
+      assumption: null,
+    } as const;
+    h.candidates = [
+      {
+        title: 'HOST-CANDIDATE',
+        payer: '玩家',
+        offering: '录屏',
+        claims: ['C1'],
+        buyer_motives: [motive],
+      },
+    ];
+    settle(host, h);
+    const reviewer = jobs()[0]!;
+    expect(reviewer.binding.role).toBe('reviewer');
+    expect(reviewer.artifacts).toEqual([]);
+    expect(reviewer.input_artifacts).toEqual([]);
+    expect(JSON.stringify(reviewer)).not.toMatch(/HOST-CANDIDATE|buyer_motives|convenience/);
+    expect(reviewer.evidence).toEqual(host.evidence);
+    const r = roleSchemas.reviewer.parse(roleFixture(reviewer));
+    r.evidence_level = { level: 'E2', basis: [sales], note: '平台展示、未独立核实' };
+    r.veto[key] = { result: 'fail', basis: [buyer], note: '合成审查理由' };
+    r.buyer_motives = [{ ...motive, status: 'inferred', assumption: '假设留言者想节省准备时间' }];
+    settle(reviewer, r);
+    const editor = jobs()[0]!;
+    const card = roleSchemas.editor.parse(roleFixture(editor));
+    card.veto = r.veto;
+    card.evidence_level = { level: 'E2', basis: [sales] };
+    card.trend = { evidence_id: trend, window_status: 'unknown' };
+    card.compliant_variants = [
+      {
+        status: 'unverified',
+        payer: '玩家',
+        offering: '原创攻略',
+        avoids: [key],
+        rationale: '自行撰写攻略。',
+      },
+    ];
+    settle(editor, card);
+    for (const order of [surfer, host, reviewer, editor]) {
+      expect(order.discovery_lens).toBe('trend');
+      expect(order.trend_window).toEqual(plan.run.trend_window);
+    }
+    expect(launcher.history.some((o) => o.binding.role === 'researcher')).toBe(false);
+    const current = scheduler.inspect('ws', runId).run;
+    expect(current).toMatchObject({
+      state: 'awaiting-decision',
+      stages: { 'launch-research': 'skipped' },
+      coverage: { trend_queries: 1, trend_sources: 1, buyers: 2 },
+    });
+    expect(researchSchema.parse(current.research).card).toMatchObject({
+      compliance_veto: {
+        message: '需求存在，但这个做法被否决。',
+        items: [{ key, reason: '合成审查理由', rule: plan.initial_rules!.rules.veto_checks[key] }],
+      },
+      trend: {
+        evidence_id: trend,
+        visible_at: host.evidence.find((e) => e.evidence_id === trend)!.received_at,
+        time_source: 'program_receipt',
+        status: 'inferred',
+      },
+      recommendable: false,
+      launch_plan: null,
+      compliant_variants: card.compliant_variants,
+    });
+    expect(current.research?.card?.buyer_motives).toContainEqual({
+      role: 'host',
+      candidate: 'HOST-CANDIDATE',
+      motives: [motive],
+    });
+    restart();
+    expect(scheduler.inspect('ws', runId).run).toEqual(current);
+    expect(jobs()).toEqual([]);
   },
 );

@@ -68,7 +68,7 @@ afterEach(() => vi.useRealTimers());
 it('serves detached opportunity, run, capability, research and task views for UI 01–07', async () => {
   const api = createMockApi();
   const list = await api.listOpportunities();
-  expect(list).toHaveLength(5);
+  expect(list).toHaveLength(6);
   const detail = await api.getOpportunity(list[0]!.opportunity_id);
   expect(detail?.runs[0]?.research?.review?.revealed).toBe(true);
   expect(detail?.opportunity.short_code).toBe('OR-7F3A');
@@ -266,4 +266,31 @@ it('names open discovery by the Beijing date on both sides of midnight UTC+8', a
     );
     await expect(api.retryStage(run.run_id)).rejects.toThrow('没有可重试');
   }
+});
+
+it('starts a separate deep dive from the unverified variant on a vetoed card', async () => {
+  const api = createMockApi();
+  const parent = (await api.getRun('RUN-T11'))!;
+  const card = parent.research!.card!;
+  expect(card.compliance_veto?.items[0]?.key).toBe('ip');
+  expect(card.trend?.time_source).toBe('page_claimed');
+  expect(card.launch).toBeUndefined();
+  expect(parent.evidence.find((e) => e.proposed_type === 'platform_sales')).toMatchObject({
+    sales_notice: '平台展示、未独立核实',
+    platform_counter: { kind: 'units_sold', display: '已售 83 件' },
+  });
+  await expect(
+    api.recordDecision({ action: 'approve', opportunity_id: parent.config.opportunity_id! }),
+  ).rejects.toThrow('否决');
+  const before = await api.listOpportunities();
+  await expect(api.createVariantRun(parent.run_id, 1)).rejects.toThrow();
+  expect(await api.listOpportunities()).toEqual(before);
+  const child = await api.createVariantRun(parent.run_id, 0);
+  expect(child.config.mode).toBe('deep_dive');
+  expect(child.config.opportunity_id).not.toBe(parent.config.opportunity_id);
+  expect(child).toMatchObject({ research: null, evidence: [], state: 'planned' });
+  expect(
+    (await api.getOpportunity(child.config.opportunity_id!))?.opportunity.variant_hypothesis,
+  ).toEqual(card.compliant_variants![0]);
+  expect(await api.getRun(parent.run_id)).toEqual(parent);
 });

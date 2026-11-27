@@ -1,4 +1,10 @@
-import type { Decision, Opportunity, ManualTaskView, ParameterSnapshot } from '@radar/contracts';
+import type {
+  RunConfig,
+  Decision,
+  Opportunity,
+  ManualTaskView,
+  ParameterSnapshot,
+} from '@radar/contracts';
 import { type Projection } from './projection.js';
 
 export class EconomicsError extends Error {}
@@ -52,6 +58,39 @@ export function discoveryOpportunity(view: Projection, topic?: string): Opportun
     updated_at: now.toISOString(),
   };
 }
+export function variantRun(view: Projection, runId: string, index: number) {
+  const parent = view.runs.get(runId);
+  const variant = parent?.research?.card?.compliant_variants?.[index];
+  if (!parent || !variant || !Number.isSafeInteger(index) || index < 0)
+    throw new Error('找不到该运行的合规变体');
+  const opportunity = {
+    ...discoveryOpportunity(view, variant.payer + ' · ' + variant.offering),
+    variant_hypothesis: variant,
+  };
+  const {
+    profiles,
+    surfers,
+    targets,
+    max_rounds,
+    max_stagnant_rounds,
+    max_minutes,
+    concurrency,
+    market,
+  } = parent.config;
+  const config: RunConfig = {
+    mode: 'deep_dive',
+    opportunity_id: opportunity.opportunity_id,
+    profiles,
+    surfers,
+    targets,
+    max_rounds,
+    max_stagnant_rounds,
+    max_minutes,
+    concurrency,
+    market,
+  };
+  return { opportunity, config };
+}
 export function opportunityDetail(view: Projection, id: string) {
   const opportunity = view.opportunities.get(id);
   if (!opportunity) return null;
@@ -68,6 +107,12 @@ export function decisionError(
 ) {
   if (view.decisions.get(opportunity.opportunity_id)?.at(-1)?.action === action)
     return '已登记为' + { approve: '批准', pause: '暂停', abandon: '放弃' }[action];
+  if (
+    action === 'approve' &&
+    opportunity.latest_run_id &&
+    view.runs.get(opportunity.latest_run_id)?.research?.card?.compliance_veto
+  )
+    return '该做法已被合规审查否决';
   if (
     action === 'approve' &&
     !(opportunity.latest_run_id && view.reachedDecision.has(opportunity.latest_run_id))

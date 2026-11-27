@@ -24,6 +24,7 @@ const api: RadarApi = {
   listOpportunities: (...args) => request(C.listOpportunities, ...args),
   getOpportunity: (...args) => request(C.getOpportunity, ...args),
   getRun: (...args) => request(C.getRun, ...args),
+  createVariantRun: (...args) => request(C.createVariantRun, ...args),
   createRun: (...args) => request(C.createRun, ...args),
   retryStage: (...args) => request(C.retryStage, ...args),
   cancelRun: (...args) => request(C.cancelRun, ...args),

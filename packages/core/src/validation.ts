@@ -1,5 +1,7 @@
 import {
   roleArtifactSchema,
+  positivePlatformCounter,
+  validTransactionFields,
   roleKey,
   roleSchemas,
   reviewTopics,
@@ -13,9 +15,13 @@ import {
   type ReviewerOutput,
   type LaunchEconomicsD2,
   type EvidenceAssessment,
+  type SourceObservation,
+  type Run,
+  type EditorCard,
 } from '@radar/contracts';
 import { questions, registeredClaims, walkObjects, type Results } from './role-data.js';
 import { evidenceNumber, pinnedCandidate } from './economics-inputs.js';
+import { inTrendWindow } from './research.js';
 import { numericMentions } from './numeric-text.js';
 import { inputUnit, computeMetrics } from './metrics.js';
 
@@ -26,9 +32,15 @@ export interface ValidationInput {
     excerpt: string;
     source_url: string;
     assessment?: EvidenceAssessment;
+    model_proposal?: Pick<
+      SourceObservation['model_proposal'],
+      'proposed_type' | 'buyer_voice' | 'transaction_fields' | 'platform_counter'
+    > & { claimed_published_at?: string | null };
+    received_at?: string;
   }[];
   user_params?: OperatingParameter[];
   hasOperatingScope?: boolean;
+  trend_window?: Run['trend_window'];
   results: Results;
   rules: Rules;
   mode: 'deep_dive' | 'discovery';
@@ -207,12 +219,87 @@ function checkEconomics(d: LaunchEconomicsD2, c: ValidationInput, check: Check) 
     check(false, 'inputs', 'computed record exceeds contract');
   }
 }
+function checkMotives(
+  motives: HostOutput['buyer_motives'],
+  path: string,
+  c: ValidationInput,
+  check: Check,
+) {
+  for (const [index, motive] of motives.entries()) {
+    const row = path + '[' + index + ']';
+    const evidence = c.evidence.find((e) => e.evidence_id === motive.evidence_id);
+    const voice = evidence?.model_proposal?.buyer_voice;
+    check(
+      voice && voice.quote.includes(motive.quote) && evidence?.excerpt.includes(motive.quote),
+      row + '.quote',
+      'quote must match the cited buyer excerpt',
+    );
+    if (motive.status === 'source_statement_checked') {
+      check(
+        voice?.kind === 'reason' && voice.quote === motive.quote,
+        row,
+        'source statement requires the complete stated reason',
+      );
+      check(
+        motive.assumption === null,
+        row + '.assumption',
+        'source statement cannot introduce assumptions',
+      );
+    } else check(motive.assumption?.trim(), row + '.assumption', 'inferred requires an assumption');
+  }
+}
+function checkVariants(variants: HostOutput['compliant_variants'], check: Check) {
+  for (const [i, v] of variants.entries())
+    for (const key of ['payer', 'offering', 'rationale'] as const)
+      check(
+        !/[\p{N}零〇一二两三四五六七八九十百千万亿半壹贰叁肆伍陆柒捌玖拾佰仟萬億兩]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)\b/iu.test(
+          v[key],
+        ),
+        'compliant_variants[' + i + '].' + key,
+        'variant must be number-free',
+      );
+}
+function checkPayment(level: EditorCard['evidence_level'], c: ValidationInput, check: Check) {
+  if (level.level < 'E2') return;
+  const basis = c.evidence.filter((e) => level.basis.includes(e.evidence_id));
+  const qualified = basis.some((e) => {
+    const p = e.model_proposal;
+    if (!p) return false;
+    if (p.proposed_type === 'reported_transaction')
+      return (
+        validTransactionFields(p.transaction_fields, e.excerpt) ||
+        (e.assessment?.provenance_status === 'independent' &&
+          e.assessment.semantic_status === 'assessed' &&
+          e.assessment.assessed_type === 'reported_transaction' &&
+          e.assessment.quote_match_status === 'matched')
+      );
+    return (
+      level.level === 'E2' &&
+      (p.proposed_type === 'explicit_paid_request' ||
+        p.proposed_type === 'buyer_budget' ||
+        (p.proposed_type === 'platform_sales' &&
+          positivePlatformCounter(p.platform_counter, e.excerpt)))
+    );
+  });
+  check(
+    qualified,
+    'evidence_level.basis',
+    level.level === 'E3'
+      ? 'E3 requires transaction fields or independent transaction confirmation'
+      : 'E2 requires payment evidence',
+  );
+}
 function structure(a: Artifact, c: ValidationInput, check: Check) {
   switch (a.role) {
     case 'surfer':
       return;
     case 'host': {
       const h = a.output;
+      checkMotives(h.buyer_motives, 'buyer_motives', c, check);
+      h.candidates.forEach((v, i) =>
+        checkMotives(v.buyer_motives, 'candidates[' + i + '].buyer_motives', c, check),
+      );
+      checkVariants(h.compliant_variants, check);
       const seen = new Set<string>();
       for (const claim of h.claims) {
         check(!seen.has(claim.local_id), 'claims[' + claim.local_id + ']', 'duplicate local ID');
@@ -239,6 +326,8 @@ function structure(a: Artifact, c: ValidationInput, check: Check) {
     }
     case 'reviewer': {
       const r = a.output;
+      checkMotives(r.buyer_motives, 'buyer_motives', c, check);
+      checkPayment(r.evidence_level, c, check);
       check(
         r.evidence_level.level <= c.rules.max_ai_evidence_level,
         'evidence_level.level',
@@ -256,8 +345,10 @@ function structure(a: Artifact, c: ValidationInput, check: Check) {
         'evidence_level.basis',
         'level requires basis',
       );
-      for (const [k, v] of Object.entries(r.veto))
+      for (const [k, v] of Object.entries(r.veto)) {
+        check(v.result !== 'fail' || v.note?.trim(), 'veto.' + k, 'fail requires a reason');
         check(v.result !== 'pass' || v.basis.length, 'veto.' + k, 'pass requires basis');
+      }
       for (const [i, cost] of c.rules.cost_assumptions.entries())
         check(
           r.cost_assumption_checks.filter((x) => x.assumption_id === cost.assumption_id).length ===
@@ -286,6 +377,34 @@ function structure(a: Artifact, c: ValidationInput, check: Check) {
     case 'editor': {
       const card = a.output,
         r = c.results.review?.output;
+      checkPayment(card.evidence_level, c, check);
+      checkVariants(card.compliant_variants, check);
+      card.compliant_variants.forEach((v, i) => {
+        check(
+          !r ||
+            Object.entries(r.veto).every(
+              ([key, item]) => item.result !== 'fail' || v.avoids.some((k) => k === key),
+            ),
+          'compliant_variants[' + i + '].avoids',
+          'must address every failed review check',
+        );
+      });
+      if (card.trend) {
+        const e = c.evidence.find((row) => row.evidence_id === card.trend!.evidence_id);
+        const visible = e?.model_proposal?.claimed_published_at ?? e?.received_at;
+        check(
+          e?.model_proposal?.proposed_type === 'trend_trigger' && visible,
+          'trend',
+          'dated trigger evidence required',
+        );
+        if (c.trend_window && visible) {
+          check(
+            inTrendWindow(visible, c.trend_window),
+            'trend',
+            'trigger outside pinned search window',
+          );
+        }
+      }
       check(r && c.results.revealed, 'review', 'revealed review required');
       check(
         card.evidence_level.level <= c.rules.max_ai_evidence_level,
@@ -340,6 +459,43 @@ function structure(a: Artifact, c: ValidationInput, check: Check) {
       );
       for (const [i, n] of card.numbers.entries()) {
         const path = 'numbers[' + i + ']';
+        const sources = c.evidence.filter((e) => n.evidence_refs.includes(e.evidence_id));
+        if (
+          n.kind !== 'unavailable' &&
+          sources.length &&
+          sources.every(
+            (e) =>
+              e.model_proposal?.proposed_type === 'trend_trigger' ||
+              e.model_proposal?.proposed_type === 'platform_sales',
+          )
+        ) {
+          check(
+            n.kind === 'observed' &&
+              n.metric === 'observed_price' &&
+              /分|fen/i.test(n.unit) &&
+              [n.estimate, ...(n.interval ?? [])].every(
+                (v) =>
+                  v === null ||
+                  (Number.isSafeInteger(v) &&
+                    sources.some((e) =>
+                      [null, '元→分', '万元→分'].some((conversion) =>
+                        evidenceNumber(
+                          {
+                            source: 'evidence',
+                            ref: e.evidence_id,
+                            unit: 'fen',
+                            conversion,
+                            value: v,
+                          },
+                          e.excerpt,
+                        ),
+                      ),
+                    )),
+              ),
+            path,
+            'trend or platform count cannot supply a business metric',
+          );
+        }
         check(editorMetrics.includes(n.metric), path + '.metric', 'unknown card metric');
         check(
           n.metric !== 'paid_conversion_rate' || n.kind === 'unavailable',

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { SourceObservation, SurfResult } from '@radar/contracts';
+import { positivePlatformCounter, type SourceObservation, type SurfResult } from '@radar/contracts';
 import type { ScheduledRun } from './schedule-view.js';
 
 export function contentHash(value: unknown) {
@@ -20,10 +20,23 @@ export function snapshotItem(item: SourceObservation) {
     channel: item.model_proposal.source_channel ?? null,
     model_proposal: {
       proposed_type: item.model_proposal.proposed_type,
+      ...(item.model_proposal.buyer_voice && { buyer_voice: item.model_proposal.buyer_voice }),
+      ...(item.model_proposal.transaction_fields && {
+        transaction_fields: item.model_proposal.transaction_fields,
+      }),
+      ...(item.model_proposal.platform_counter && {
+        platform_counter: item.model_proposal.platform_counter,
+      }),
       proposed_claim: item.model_proposal.proposed_claim ?? null,
       claimed_published_at: item.model_proposal.claimed_published_at ?? null,
       claimed_observed_at: item.model_proposal.claimed_observed_at ?? null,
     },
+    ...(item.model_proposal.proposed_type === 'trend_trigger' && {
+      received_at: item.program.received_at,
+    }),
+    ...(item.model_proposal.proposed_type === 'platform_sales' && {
+      sales_notice: '平台展示、未独立核实' as const,
+    }),
     published_at: item.program.published_at,
     observed_at: item.program.observed_at,
     assessment: intakeAssessment(item.program.evidence_id),
@@ -77,7 +90,13 @@ export function measureCoverage(
   let counterevidence = 0;
   for (const { model_proposal: proposal } of evidence) {
     if (proposal.source_channel) channels.add(proposal.source_channel);
-    if (['explicit_paid_request', 'reported_transaction'].includes(proposal.proposed_type))
+    if (
+      ['explicit_paid_request', 'reported_transaction', 'buyer_budget'].includes(
+        proposal.proposed_type,
+      ) ||
+      (proposal.proposed_type === 'platform_sales' &&
+        positivePlatformCounter(proposal.platform_counter, proposal.excerpt))
+    )
       buyers++;
     if (proposal.proposed_type === 'counterevidence') counterevidence++;
   }
@@ -86,6 +105,38 @@ export function measureCoverage(
     .filter((key) => coverage[key] < targets[key])
     .map((key) => key + ' ' + coverage[key] + '/' + targets[key]);
   return { coverage, gaps };
+}
+export function inTrendWindow(
+  at: string,
+  window: NonNullable<ScheduledRun['run']['trend_window']>,
+) {
+  const date = new Date(at).toLocaleDateString('sv-SE', { timeZone: window.timezone });
+  return date >= window.start_date && date <= window.end_date;
+}
+export function trendCoverage(current: ScheduledRun, evidence: SourceObservation[]) {
+  const window = current.run.trend_window;
+  if (
+    !window ||
+    current.run.config.mode !== 'discovery' ||
+    current.run.config.discovery_lens === 'demand'
+  )
+    return {};
+  const queries = new Set<string>();
+  for (const attempt of current.attempts) {
+    const artifact = attempt.end?.artifact;
+    if (artifact?.role !== 'surfer') continue;
+    for (const q of artifact.output.queries)
+      if (q.query_role === 'recent_trend' && q.result !== 'not_run')
+        queries.add(JSON.stringify([q.channel, q.text]));
+  }
+  return {
+    trend_queries: queries.size,
+    trend_sources: evidence.filter(
+      (e) =>
+        e.model_proposal.proposed_type === 'trend_trigger' &&
+        inTrendWindow(e.model_proposal.claimed_published_at ?? e.program.received_at, window),
+    ).length,
+  };
 }
 export function evaluateRound(
   current: ScheduledRun,
@@ -110,7 +161,7 @@ export function evaluateRound(
     outcome = 'exhausted';
   return {
     round,
-    coverage,
+    coverage: { ...coverage, ...trendCoverage(current, evidence) },
     new_qualified,
     stagnant,
     gaps: [...gaps, ...new Set(current.run.gaps.map((gap) => gap.next_action))],

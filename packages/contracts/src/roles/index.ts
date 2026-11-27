@@ -22,6 +22,7 @@ export const queryRole = z.enum([
   'competition',
   'counterevidence',
   'calendar',
+  'recent_trend',
 ]);
 // Preserve NumberRecord's existing refine and historical event format. Bound the role wire format.
 const roleNumber = numberRecordSchema.safeExtend({
@@ -102,6 +103,30 @@ export const surferReportSchema = object({
   open_gaps: list(note, 20),
   self_assessment: object({ done: z.boolean(), reason: note }),
 });
+export const buyerMotive = object({
+  category: z.enum([
+    'curiosity',
+    'convenience',
+    'urgency',
+    'reassurance',
+    'social',
+    'nostalgia',
+    'other',
+  ]),
+  status: z.enum(['source_statement_checked', 'inferred']),
+  evidence_id: id,
+  quote: label,
+  assumption: label.nullable(),
+});
+const motives = list(buyerMotive, 8);
+export const compliantVariant = object({
+  status: z.literal('unverified'),
+  payer: label.max(180),
+  offering: label.max(240),
+  avoids: list(vetoKeys, 5).min(1),
+  rationale: label,
+});
+const variants = list(compliantVariant, 5);
 export const hostOutputSchema = object({
   claims: list(
     claimSchema.shape.proposed.extend({
@@ -142,10 +167,22 @@ export const hostOutputSchema = object({
     40,
   ),
   follow_ups: list(object({ question: note, claim: local, channel, query_role: queryRole }), 3),
-  candidates: list(object({ title: label, payer: note, offering: note, claims: list(local) }), 5),
+  buyer_motives: motives,
+  candidates: list(
+    object({
+      title: label,
+      payer: note,
+      offering: note,
+      claims: list(local),
+      buyer_motives: motives,
+    }),
+    5,
+  ),
+  compliant_variants: variants,
   risk_signals: list(risk),
 });
 export const reviewerOutputSchema = object({
+  buyer_motives: motives,
   questions: list(
     object({
       topic: reviewTopics,
@@ -202,6 +239,11 @@ export const allowedEditorMetrics = [
 ];
 export const editorMetrics = allowedEditorMetrics.map(({ metric }) => metric);
 export const editorCardSchema = object({
+  compliant_variants: variants,
+  trend: object({
+    evidence_id: id,
+    window_status: z.enum(['possibly_over', 'possibly_open', 'unknown']),
+  }).nullable(),
   summary: note,
   payer: statement,
   offering: statement,

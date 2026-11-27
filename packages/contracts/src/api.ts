@@ -5,6 +5,10 @@ import {
   claimSchema,
   count,
   coverage,
+  trendWindow,
+  evidenceType,
+  proposalSchema,
+  refs,
   id,
   label,
   note,
@@ -23,6 +27,7 @@ import {
 import type { Binding, Envelope, MarketPreference, RunConfig, StageState } from './domain.js';
 
 export const opportunitySchema = opportunityIdentity.extend({
+  variant_hypothesis: compliantVariant.optional(),
   title: label,
   status: label,
   latest_run_id: id.nullable(),
@@ -44,10 +49,18 @@ export const evidenceRow = z.strictObject({
   title: label,
   domain: label,
   assessment: assessmentSchema,
+  proposed_type: evidenceType.optional(),
+  platform_counter: proposalSchema.shape.platform_counter,
+  published_at_claimed: timestamp.optional(),
+  received_at: timestamp.optional(),
+  sales_notice: z.literal('平台展示、未独立核实').optional(),
 });
 export const gapSchema = z.strictObject({ description: note, worker_id: id, next_action: note });
 import {
   editorCardSchema,
+  buyerMotive,
+  vetoKeys,
+  compliantVariant,
   hostOutputSchema,
   launchResearchD1Schema,
   launchEconomicsD2Schema,
@@ -93,6 +106,36 @@ export const researchSchema = z
       .nullable(),
     card: z
       .strictObject({
+        buyer_motives: z
+          .array(
+            z.strictObject({
+              role: z.enum(['host', 'reviewer']),
+              candidate: label.nullable(),
+              motives: z.array(buyerMotive),
+            }),
+          )
+          .optional(),
+        trend: z
+          .strictObject({
+            evidence_id: id,
+            trigger: note,
+            visible_at: timestamp,
+            time_source: z.enum(['page_claimed', 'program_receipt']),
+            window_status: z.enum(['possibly_open', 'possibly_over', 'unknown']),
+            status: z.literal('inferred'),
+          })
+          .nullable()
+          .optional(),
+        compliance_veto: z
+          .strictObject({
+            message: note,
+            items: z.array(
+              z.strictObject({ key: vetoKeys, rule: note, reason: note.nullable(), basis: refs }),
+            ),
+          })
+          .nullable()
+          .optional(),
+        compliant_variants: z.array(compliantVariant).optional(),
         summary: note,
         grade: label,
         score: count,
@@ -148,6 +191,7 @@ export const runSchema = z.strictObject({
   run_id: id,
   config: runConfigSchema,
   started_at: timestamp,
+  trend_window: trendWindow.optional(),
   state: runState,
   failure: z
     .strictObject({
@@ -285,6 +329,7 @@ export interface RadarApi {
   getOpportunity(id: string): Promise<OpportunityDetail | null>;
   getRun(id: string): Promise<Run | null>;
   createRun(config: RunConfig): Promise<Run>;
+  createVariantRun(runId: string, variantIndex: number): Promise<Run>;
   retryStage(run_id: string): Promise<Run>;
   cancelRun(id: string): Promise<Run>;
   subscribeRun(id: string, listener: (event: Envelope) => void): () => void;

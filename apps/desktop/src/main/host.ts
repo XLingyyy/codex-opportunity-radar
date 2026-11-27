@@ -39,6 +39,7 @@ import {
   EconomicsError,
   decisionError,
   discoveryOpportunity,
+  variantRun,
   opportunityDetail,
   manualTasks,
   emptyProjection,
@@ -217,25 +218,26 @@ export class DesktopHost implements RadarApi {
     return structuredClone(this.current().view.runs.get(id) ?? null);
   }
   async createRun(input: RunConfig) {
+    return this.startRun(input);
+  }
+  async createVariantRun(runId: string, index: number) {
+    return this.startRun({ runId, index });
+  }
+  private startRun(input: RunConfig | { runId: string; index: number }) {
     return this.serial(async () => {
-      const s = this.current(),
-        config = runConfigSchema.parse(input);
+      const s = this.current();
       const cache = await this.options.capabilities.cached();
       this.current();
       s.launcher.updateCapability(cache.report, cache.cmd);
       if (!cache.report.enabled?.research || !capabilityGates(cache.report.checks).research)
         throw new UserError('请先在‘能力与权限’中完成检查');
-      if (config.mode === 'discovery') {
-        const item = discoveryOpportunity(s.view, config.topic);
-        s.writer.append({
-          stream_id: item.opportunity_id,
-          event_type: 'OpportunityRegistered',
-          payload: item,
-          idempotency_key: randomUUID(),
-        });
-        config.opportunity_id = item.opportunity_id;
-      }
-      const id = s.scheduler.start(s.entry.workspace_id, config);
+      const variant = 'runId' in input ? variantRun(s.view, input.runId, input.index) : null;
+      const config = runConfigSchema.parse(variant?.config ?? input);
+      const item =
+        variant?.opportunity ??
+        (config.mode === 'discovery' ? discoveryOpportunity(s.view, config.topic) : undefined);
+      if (item) config.opportunity_id = item.opportunity_id;
+      const id = s.scheduler.start(s.entry.workspace_id, config, {}, item);
       return structuredClone(s.view.runs.get(id)!);
     });
   }

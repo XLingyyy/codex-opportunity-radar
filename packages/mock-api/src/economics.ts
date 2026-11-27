@@ -18,7 +18,7 @@ export const currentPin = {
   rules: rulesSchema.parse(currentRulesData),
   rules_version: 'default-v2-synthetic',
 };
-function settle(
+export function settle(
   emit: Emit,
   run: Run,
   artifact: Artifact,
