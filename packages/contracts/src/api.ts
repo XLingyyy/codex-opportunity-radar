@@ -258,7 +258,18 @@ export const openWorkspaceSchema = z.discriminatedUnion('kind', [
 ]);
 export const externalUrlSchema = z.url({ protocol: /^https?$/ });
 export type WorkspaceInfo = z.infer<typeof workspaceInfoSchema>;
+import type { ParameterSnapshot, EconomicsHistoryEntry } from './operating-parameters.js';
 export interface RadarApi {
+  getOperatingParameters(
+    opportunityId: string,
+    version?: string | null,
+  ): Promise<ParameterSnapshot>;
+  saveOperatingParameters(
+    opportunityId: string,
+    snapshot: ParameterSnapshot,
+  ): Promise<ParameterSnapshot>;
+  recalculateEconomics(runId: string, version: string | null): Promise<{ attempt_id: string }>;
+  getEconomicsHistory(runId: string): Promise<EconomicsHistoryEntry[]>;
   getWorkspace(): Promise<WorkspaceInfo | null>;
   getMarketPreference(): Promise<MarketPreference | null>;
   setMarketPreference(preference: MarketPreference | null): Promise<MarketPreference | null>;

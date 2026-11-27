@@ -99,6 +99,87 @@ it('validates both market IPC methods and returns server-issued decision metadat
     },
   });
 });
+it('validates parameter versions, units, numeric values, scope and all economics IPC results', async () => {
+  const { invoke, api } = setup();
+  const { opportunity_id: id, latest_run_id: run } = (await api.listOpportunities()).find(
+    (o) => o.status === '待决策',
+  )!;
+  const initial = { version: null, params: [], scope: null };
+  expect(await invoke('getOperatingParameters', id)).toEqual({ ok: true, value: initial });
+  const param = { param_id: 'price_fen', unit: 'fen', value: 12345, basis: 'estimate' };
+  const scope = { pricing_unit: null, deliverable: null, observation_days: null };
+  for (const invalid of [
+    { ...param, value: '12345' },
+    { ...param, value: -1 },
+    { ...param, value: 1.1 },
+    { ...param, value: Number.MAX_SAFE_INTEGER + 1 },
+    { ...param, value: NaN },
+    { ...param, unit: 'minutes' },
+    { ...param, param_id: 'net_contribution_v1' },
+    { ...param, basis: 'observed' },
+    { ...param, extra: 'private' },
+  ])
+    expect(await invoke('saveOperatingParameters', id, { ...initial, params: [invalid] })).toEqual({
+      ok: false,
+      error: '参数无效',
+    });
+  for (const input of [
+    { ...initial, params: [param, param] },
+    { ...initial, scope: { deliverable: null, observation_days: null } },
+    { ...initial, scope: { ...scope, pricing_unit: ' '.repeat(3) } },
+    { ...initial, scope: { ...scope, pricing_unit: '价'.repeat(513) } },
+    { ...initial, scope: { ...scope, pricing_unit: 1 } },
+    { ...initial, scope: { ...scope, private: 'text' } },
+    ...['worksheet', 'column'].map((entity) => ({
+      ...initial,
+      scope: { ...scope, [entity + 's']: 2 },
+    })),
+    { ...initial, extra: true },
+    { ...initial, version: 'future' },
+  ])
+    expect(await invoke('saveOperatingParameters', id, input)).toEqual({
+      ok: false,
+      error: '参数无效',
+    });
+  for (const [method, args] of [
+    ['getOperatingParameters', [id, 'invalid']],
+    ['recalculateEconomics', [run]],
+    ['getEconomicsHistory', ['../private']],
+  ] as const)
+    expect(await invoke(method, ...args)).toEqual({ ok: false, error: '参数无效' });
+  const pricingUnit = '价'.repeat(512);
+  const saved = await invoke('saveOperatingParameters', id, {
+    ...initial,
+    scope: { ...scope, pricing_unit: ' ' + pricingUnit + ' ' },
+    params: [param],
+  });
+  expect(saved).toMatchObject({
+    ok: true,
+    value: {
+      version: expect.any(String),
+      params: [param],
+      scope: { ...scope, pricing_unit: pricingUnit },
+    },
+  });
+  expect(await invoke('recalculateEconomics', run, saved.value.version)).toMatchObject({
+    ok: true,
+    value: { attempt_id: expect.any(String) },
+  });
+  expect(
+    (await invoke('getEconomicsHistory', run)).value.map(
+      (h: { version: string | null }) => h.version,
+    ),
+  ).toEqual([saved.value.version, null]);
+  for (const [method, args] of [
+    ['getOperatingParameters', [id]],
+    ['saveOperatingParameters', [id, initial]],
+    ['getEconomicsHistory', [run]],
+    ['recalculateEconomics', [run, null]],
+  ] as const) {
+    vi.spyOn(api, method).mockResolvedValueOnce({ private: 'bad' } as never);
+    expect(await invoke(method, ...args)).toEqual({ ok: false, error: '操作失败，请检查后重试' });
+  }
+});
 it('exposes only API methods, calls fixed registered channels and handles early subscription cancellation', async () => {
   const { api, handlers, event, cleanup, sender } = setup();
   let exposed!: RadarApi;
@@ -125,6 +206,12 @@ it('exposes only API methods, calls fixed registered channels and handles early 
   });
   expect(Object.keys(exposed).sort()).toEqual(Object.keys(api).sort());
   expect(expose).toHaveBeenCalledTimes(1);
+  await expect(
+    exposed.saveOperatingParameters('bad-id', { params: [], scope: null, version: null }),
+  ).rejects.toThrow('参数无效');
+  await expect(exposed.recalculateEconomics('../invalid', null)).rejects.toThrow('参数无效');
+  await expect(exposed.getEconomicsHistory('../invalid')).rejects.toThrow('参数无效');
+  await expect(exposed.getOperatingParameters('bad-id')).rejects.toThrow('参数无效');
   expect([...handlers.keys()].sort()).toEqual(
     [...Object.keys(api).map((k) => 'radar:' + k), 'radar:unsubscribeRun'].sort(),
   );

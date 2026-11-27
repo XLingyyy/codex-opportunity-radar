@@ -16,6 +16,7 @@ import {
   type Binding,
   type EventName,
   type MarketPreference,
+  type ParameterSnapshot,
   type RunConfigInput,
   type RunState,
   type StageState,
@@ -42,6 +43,7 @@ import { mustGet, workerKey, type Projection } from './projection.js';
 import { rolePrompt, loadRules } from './prompts.js';
 import { questions, registeredClaims, scopedLaunchIds, type Results } from './role-data.js';
 import { economicsInputGuide } from './economics-inputs.js';
+import { checkParameterVersion, EconomicsError, operatingParameters } from './workbench.js';
 import { validateOutput } from './validation.js';
 type Stage = Binding['stage_id'];
 export const workOrderUntrustedFields = Object.freeze([
@@ -85,7 +87,8 @@ export interface WorkOrder extends AttemptPlan {
   d1?: Results['d1'];
   formulas?: { formula_id: string; inputs: readonly string[] }[];
   economics_input_guide?: ReturnType<typeof economicsInputGuide>;
-  user_params?: never[];
+  user_params?: ParameterSnapshot['params'];
+  operating_scope?: ParameterSnapshot['scope'];
   binding: Binding;
   token: string;
   evidence: ReturnType<typeof snapshotItem>[];
@@ -245,6 +248,40 @@ export class Scheduler {
       if (this.view(writer).limited) emit(writer, 'workspace', 'QueueResumed', {});
     this.tick();
   }
+  recalculateEconomics(workspace: string, runId: string, version: string | null) {
+    const writer = this.writer(workspace);
+    const state = this.view(writer);
+    const current = state.runs.get(runId);
+    if (!current) throw new EconomicsError('找不到运行');
+    const opportunityId = current.run.config.opportunity_id;
+    if (
+      !opportunityId ||
+      !['awaiting-decision', 'completed'].includes(current.run.state) ||
+      current.run.research?.card?.launch?.d1.status !== 'completed'
+    )
+      throw new EconomicsError('运行需已到达待决策阶段且已完成公开调研');
+    checkParameterVersion(state.view, opportunityId, version);
+    const states = Object.values(this.writers).map((w) => this.view(w));
+    if (
+      this.draining ||
+      states.some((s) => s.limited) ||
+      states.reduce((sum, s) => sum + [...s.attempts.values()].filter((a) => !a.end).length, 0) >=
+        this.limit ||
+      current.attempts.some((a) => !a.end)
+    )
+      throw new EconomicsError('运行或队列正忙，请稍后重试');
+    const attempt_id = this.launch(
+      writer,
+      current,
+      state.view,
+      'launch-research',
+      'researcher-d2',
+      1,
+      true,
+    );
+    this.tick();
+    return { attempt_id };
+  }
   retryStage(workspace: string, runId: string) {
     const writer = this.writer(workspace);
     const current = mustGet(this.view(writer).runs, runId);
@@ -271,7 +308,12 @@ export class Scheduler {
   }
   cancel(workspace: string, runId: string) {
     const current = this.inspect(workspace, runId);
-    if (!terminal.has(current.run.state)) this.cancelRun(this.writer(workspace), current, 'manual');
+    const active = current.attempts.find(
+      (a) => a.economics_recalculation && !a.end && a.cancelAt === undefined,
+    );
+    if (active) this.requestStop(this.writer(workspace), active);
+    else if (!terminal.has(current.run.state))
+      this.cancelRun(this.writer(workspace), current, 'manual');
     this.tick();
   }
   settle(
@@ -293,7 +335,7 @@ export class Scheduler {
     if (
       outcome !== 'policy_violation' &&
       (attempt.cancelAt !== undefined ||
-        terminal.has(current.run.state) ||
+        (terminal.has(current.run.state) && !attempt.economics_recalculation) ||
         current.run.state === 'paused')
     )
       outcome = 'interrupted';
@@ -306,8 +348,17 @@ export class Scheduler {
         for (const e of state.view.evidence.values())
           if (e.program.attempt_id === attemptId && e.program.run_id === b.run_id)
             allowed.add(e.program.evidence_id);
+      const parameters = attempt.parameter_version
+        ? operatingParameters(
+            state.view,
+            current.run.config.opportunity_id!,
+            attempt.parameter_version,
+          )
+        : undefined;
       const validated = validateOutput(output, {
         binding: b,
+        user_params: parameters?.params,
+        hasOperatingScope: !!parameters?.scope,
         results,
         rules: results.pin!.rules,
         mode: current.run.config.mode,
@@ -326,7 +377,11 @@ export class Scheduler {
         const retried = current.attempts
           .slice(current.retries[b.stage_id]?.from ?? 0)
           .some((p) => sameJob(p, b, attempt.round) && p.end?.outcome === 'invalid');
-        this.finish(writer, attempt, retried ? 'failed' : 'invalid');
+        this.finish(
+          writer,
+          attempt,
+          retried || attempt.economics_recalculation ? 'failed' : 'invalid',
+        );
         this.tick();
         throw new Error(validated.checks[0]!.detail);
       }
@@ -429,6 +484,20 @@ export class Scheduler {
       return false;
     }
   }
+  private requestStop(writer: WorkspaceWriter, attempt: Attempt) {
+    const { binding } = attempt;
+    emit(writer, binding.run_id, 'AttemptCancelRequested', {
+      attempt_id: binding.attempt_id,
+      tick: this.now(),
+    });
+    writer.revoke(binding.attempt_id);
+    try {
+      this.launcher.requestCancel(binding);
+    } catch {
+      if (!attempt.unknown)
+        emit(writer, binding.run_id, 'AttemptUnknown', { attempt_id: binding.attempt_id });
+    }
+  }
   private supervise(writer: WorkspaceWriter, current: ScheduledRun) {
     const { run, plan, attempts } = current;
     const now = this.now();
@@ -460,18 +529,12 @@ export class Scheduler {
             return true;
           }
         }
-      } else if (run.state === 'paused' || terminal.has(run.state)) {
-        emit(writer, run.run_id, 'AttemptCancelRequested', {
-          attempt_id: binding.attempt_id,
-          tick: now,
-        });
-        writer.revoke(binding.attempt_id);
-        try {
-          this.launcher.requestCancel(binding);
-        } catch {
-          if (!attempt.unknown)
-            emit(writer, run.run_id, 'AttemptUnknown', { attempt_id: binding.attempt_id });
-        }
+      } else if (
+        attempt.economics_recalculation
+          ? now < attempt.tick || now - attempt.tick >= Math.min(plan.active_ms, plan.deadline_ms)
+          : run.state === 'paused' || terminal.has(run.state)
+      ) {
+        this.requestStop(writer, attempt);
         return true;
       }
     }
@@ -681,6 +744,7 @@ export class Scheduler {
     stage: WorkStage,
     worker: string,
     round: number,
+    recalculate = false,
   ) {
     const role = roles[stage];
     const binding: Binding = {
@@ -707,7 +771,13 @@ export class Scheduler {
             ? ['digesting', 'launch-research']
             : ['digesting']
           : [];
+    const parameters =
+      binding.variant === 'd2' && current.run.config.opportunity_id
+        ? operatingParameters(view, current.run.config.opportunity_id)
+        : undefined;
     const plan: AttemptPlan = {
+      ...(binding.variant === 'd2' && { parameter_version: parameters?.version ?? null }),
+      ...(recalculate && { economics_recalculation: true as const }),
       thread_id: randomUUID(),
       turn_id: randomUUID(),
       round,
@@ -735,7 +805,9 @@ export class Scheduler {
       input_artifacts: current.attempts
         .filter(
           (attempt) =>
-            inputs.includes(attempt.binding.stage_id) && attempt.end?.outcome === 'completed',
+            inputs.includes(attempt.binding.stage_id) &&
+            attempt.binding.variant !== 'd2' &&
+            attempt.end?.outcome === 'completed',
         )
         .map((attempt) => attempt.end!.resultId),
     };
@@ -755,8 +827,10 @@ export class Scheduler {
         : [],
     );
     const limits = {
-      active_ms: Math.max(0, current.activeBudget - budgetActiveTime(current, plan.tick)),
-      run_ms: Math.max(0, current.deadline - plan.tick),
+      active_ms: recalculate
+        ? current.plan.active_ms
+        : Math.max(0, current.activeBudget - budgetActiveTime(current, plan.tick)),
+      run_ms: recalculate ? current.plan.deadline_ms : Math.max(0, current.deadline - plan.tick),
       max_rounds: current.run.config.max_rounds,
     };
     const previous = current.attempts
@@ -764,14 +838,18 @@ export class Scheduler {
       .at(-1);
     const order: Omit<WorkOrder, 'token'> = {
       limits,
-      ...(previous && {
-        previous_validation: {
-          attempt_id: previous.binding.attempt_id,
-          failures: previous.failures!,
-        },
-      }),
+      ...(!recalculate &&
+        previous && {
+          previous_validation: {
+            attempt_id: previous.binding.attempt_id,
+            failures: previous.failures!,
+          },
+        }),
       mode: current.run.config.mode,
-      untrusted_fields: [...workOrderUntrustedFields],
+      untrusted_fields: [
+        ...workOrderUntrustedFields,
+        ...(binding.variant === 'd2' ? ['operating_scope'] : []),
+      ],
       ...(binding.variant !== 'd2' && { market: current.run.config.market ?? null }),
       ...(role === 'surfer' && {
         slice: surferSlice(
@@ -802,8 +880,14 @@ export class Scheduler {
       ...(binding.variant === 'd2' && {
         d1: results.d1,
         formulas: Object.entries(formulas).map(([formula_id, inputs]) => ({ formula_id, inputs })),
-        economics_input_guide: economicsInputGuide(results.card, evidence, pin.rules),
-        user_params: [],
+        economics_input_guide: economicsInputGuide(
+          results.card,
+          evidence,
+          pin.rules,
+          parameters?.params,
+        ),
+        user_params: parameters?.params ?? [],
+        operating_scope: parameters?.scope ?? null,
         cost_assumptions: pin.rules.cost_assumptions,
       }),
       ...plan,
@@ -828,9 +912,10 @@ export class Scheduler {
       if (this.stopped(binding))
         this.finish(writer, { ...plan, binding, unknown: false }, 'failed', null, 'backend');
       else emit(writer, current.run.run_id, 'AttemptUnknown', { attempt_id: binding.attempt_id });
-      return;
+      return binding.attempt_id;
     }
     if (launchStatus === 'limited')
       this.finish(writer, { ...plan, binding, unknown: false }, 'limited', null, 'quota');
+    return binding.attempt_id;
   }
 }

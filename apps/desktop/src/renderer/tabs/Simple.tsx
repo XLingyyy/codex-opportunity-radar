@@ -1,10 +1,11 @@
 import { CircleAlert, Info } from 'lucide-react';
-import type { Run } from '@radar/contracts';
+import type { RadarApi, Run } from '@radar/contracts';
 import { formatClockSeconds, logText } from '../labels';
 import { Card, Empty, Notice } from '../ui';
 import { NumberTile } from './Card';
+import { EconomicsPanel } from './Economics';
 
-export function LaunchTab({ run }: { run: Run }) {
+export function LaunchTab({ api, run }: { api: RadarApi; run: Run }) {
   const plan = run.research?.card?.launch_plan;
   const launch = run.research?.card?.launch;
   const stage = run.stages['launch-research'];
@@ -38,6 +39,7 @@ export function LaunchTab({ run }: { run: Run }) {
               输入不足，程序不会代填缺失的数字。
               {launch.d2.missing_user_inputs.length > 0 &&
                 `需要你提供：${launch.d2.missing_user_inputs.join('、')}。`}
+              可以在下方“经营参数”里填写后重算。
             </p>
           )}
           {launch.metrics.length > 0 && (
@@ -49,6 +51,7 @@ export function LaunchTab({ run }: { run: Run }) {
           )}
         </Card>
       )}
+      {launch && <EconomicsPanel api={api} run={run} />}
       <Notice tone="gray" icon={<Info size={16} />}>
         落地方案只是调查结论。采购、发布、联系客户和付款都不会由工作台执行，需要你亲自完成并登记。
       </Notice>

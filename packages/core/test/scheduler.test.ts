@@ -6,12 +6,16 @@ import {
   Scheduler,
   WorkspaceWriter,
   loadRules,
+  operatingParameters,
+  economicsHistory,
+  discoveryOpportunity,
   type WorkOrder,
   type WorkerLauncher,
 } from '@radar/core';
 import { defaultConfig } from '@radar/mock-api';
 import {
   editorMetrics,
+  parameterSetSchema,
   launchEconomicsD2Schema,
   evidenceAckSchema,
   eventSchema,
@@ -24,6 +28,7 @@ import {
 } from '@radar/contracts';
 import { proposal } from '../../gateway/test/support.js';
 
+import syntheticParameters from '../../../fixtures/d2-operating-parameters.json' with { type: 'json' };
 import { applyEvents, emptySchedule } from '../src/schedule-view.js';
 import { roleFixture, injection } from './role-fixtures.mjs';
 class FakeLauncher implements WorkerLauncher {
@@ -845,6 +850,186 @@ it('keeps a D2 policy violation terminal even after an invalid submission', () =
   );
   expect(scheduler.inspect('ws', run).run.state).toBe('failed');
   expect(() => scheduler.retryStage('ws', run)).toThrow();
+});
+
+it('pins opportunity parameters for D2 only and replays isolated recalculations and decisions', () => {
+  const view = () => applyEvents(emptySchedule(), writer.readFrom(1)).view;
+  const item = discoveryOpportunity(view(), '合成报价');
+  writer.append({
+    stream_id: item.opportunity_id,
+    event_type: 'OpportunityRegistered',
+    payload: item,
+    idempotency_key: 'demo',
+  });
+  const save = (set: typeof syntheticParameters) =>
+    writer.append({
+      stream_id: item.opportunity_id,
+      event_type: 'OperatingParametersSaved',
+      payload: parameterSetSchema.parse(set),
+      idempotency_key: crypto.randomUUID(),
+    }).event_id;
+  const run = scheduler.start('ws', { ...config(), opportunity_id: item.opportunity_id });
+  submit(jobs()[0]!);
+  while (jobs()[0]?.binding.variant !== 'd2') finish(jobs()[0]!);
+  function output(order: WorkOrder) {
+    const d2 = launchEconomicsD2Schema.parse(roleFixture(order));
+    for (const [i, row] of d2.inputs.entries()) {
+      const guide = order.economics_input_guide!.inputs[i]!;
+      if (guide.candidate_options.length) row.candidates = structuredClone(guide.candidate_options);
+    }
+    return d2;
+  }
+  function settle(order: WorkOrder, d2 = output(order)) {
+    launcher.live.delete(order.binding.attempt_id);
+    scheduler.settle('ws', order.binding.attempt_id, 'completed', d2);
+  }
+  const first = jobs()[0]!;
+  const empty = output(first);
+  expect(empty.inputs).toHaveLength(18);
+  expect(empty.inputs.filter((r) => r.candidates[0]?.source === 'cost_assumption')).toHaveLength(2);
+  settle(first);
+  const original = scheduler.inspect('ws', run).run;
+  expect(original.research?.card?.launch?.d2?.status).toBe('insufficient_inputs');
+  const legacy = writer.readFrom(1).map((event) => {
+    if (
+      event.event_type === 'AttemptStarted' &&
+      event.payload &&
+      typeof event.payload === 'object' &&
+      !Array.isArray(event.payload)
+    )
+      delete event.payload.parameter_version;
+    return event;
+  });
+  expect(applyEvents(emptySchedule(), legacy).runs.get(run)?.run).toEqual(original);
+  const timeline = writer.readFrom(1);
+  const partial = save({ ...syntheticParameters, params: syntheticParameters.params.slice(0, 4) });
+  const before = launcher.history.length;
+  expect(() => scheduler.recalculateEconomics('ws', run, null)).toThrow('已更新');
+  scheduler.recalculateEconomics('ws', run, partial);
+  const active = jobs()[0]!;
+  expect(active.input_artifacts).toEqual(first.input_artifacts);
+  expect(active.user_params).toHaveLength(4);
+  expect(active.operating_scope).toEqual(syntheticParameters.scope);
+  expect(active.untrusted_fields).toContain('operating_scope');
+  expect(
+    writer.submit(active.token, 'read_evidence', { id: active.evidence_ids[0] }),
+  ).toMatchObject({ evidence_id: active.evidence_ids[0] });
+  expect(() => writer.submit(active.token, 'read_evidence', { id: partial })).toThrow();
+  expect(() => submit(active)).toThrow();
+  expect(() => scheduler.recalculateEconomics('ws', run, partial)).toThrow('正忙');
+  const full = save(syntheticParameters);
+  // Edit a previously pinned value, too. This running attempt must still accept the old quote.
+  const next = save({
+    ...syntheticParameters,
+    params: syntheticParameters.params.map((p) =>
+      p.param_id === 'price_fen' ? { ...p, value: p.value + 1000 } : p,
+    ),
+  });
+  const partialOutput = output(active);
+  partialOutput.notes = ['合成核对表，报价为 48763'];
+  partialOutput.missing_user_inputs = ['合成核对表'];
+  settle(active, partialOutput);
+  const partialEntry = economicsHistory(view(), run)[0]!;
+  expect(partialEntry).toMatchObject({
+    version: partial,
+    output: { status: 'insufficient_inputs', notes: [] },
+  });
+  expect(partialEntry.metrics.map((m) => m.kind)).toEqual([
+    'scenario',
+    'unavailable',
+    'unavailable',
+    'unavailable',
+    'unavailable',
+  ]);
+  expect(partialEntry.metrics[0]?.estimate).toBe(48000);
+  expect(partialEntry.metrics[2]?.missing_inputs).toContain('production_min');
+  expect(JSON.stringify(partialEntry.metrics[0]?.assumptions)).not.toContain('48763');
+  expect(partialEntry.output?.missing_user_inputs).not.toContain('合成核对表');
+  writer.append({
+    stream_id: run,
+    event_type: 'DecisionRecorded',
+    idempotency_key: 'approve',
+    payload: { opportunity_id: item.opportunity_id, action: 'approve' },
+  });
+  scheduler.recalculateEconomics('ws', run, next);
+  settle(jobs()[0]!);
+  let history = economicsHistory(view(), run);
+  expect(history[0]?.output?.status).toBe('completed');
+  expect(history[0]?.metrics.map((m) => [m.kind, m.estimate])).toEqual(
+    [49000, 60, 49000, 1, 10].map((v) => ['scenario', v]),
+  );
+  expect(history.map((h) => h.version)).toEqual([next, partial, null]);
+  expect(scheduler.inspect('ws', run).run.research?.card?.launch?.metrics).toEqual(
+    history[0]?.metrics,
+  );
+  for (const mutate of ['ref', 'value', 'input', 'conversion'] as const) {
+    scheduler.recalculateEconomics('ws', run, next);
+    const attempt = jobs()[0]!;
+    const invalid = output(attempt);
+    const p = invalid.inputs[0]!.candidates[0]!;
+    if (mutate === 'ref') p.ref = 'private-unknown';
+    if (mutate === 'value') p.value!++;
+    if (mutate === 'conversion') p.conversion = '元→分';
+    if (mutate === 'input') invalid.inputs[1]!.candidates = [p];
+    expect(() => settle(attempt, invalid)).toThrow(/user parameter/);
+    expect(jobs()).toHaveLength(0);
+    expect(economicsHistory(view(), run)[0]).toMatchObject({
+      failure_kind: 'invalid_output',
+      outcome: 'failed',
+      output: null,
+      metrics: [],
+    });
+  }
+  expect(launcher.history.slice(before).every((o) => o.binding.variant === 'd2')).toBe(true);
+  expect(events('DecisionRecorded')).toHaveLength(1);
+  expect(view().opportunities.get(item.opportunity_id)?.status).toBe('已批准试验');
+  expect(scheduler.inspect('ws', run).run.state).toBe('completed');
+  expect(writer.readFrom(1).slice(0, timeline.length)).toEqual(timeline);
+  expect(operatingParameters(view(), item.opportunity_id, full).params).toEqual(
+    syntheticParameters.params,
+  );
+  history = economicsHistory(view(), run);
+  restart();
+  expect(economicsHistory(view(), run)).toEqual(history);
+  expect(jobs()).toHaveLength(0);
+  scheduler.start('ws', { ...config(), opportunity_id: item.opportunity_id });
+  submit(jobs()[0]!);
+  while (jobs()[0]?.binding.variant !== 'd2') {
+    expect(jobs()[0]).not.toHaveProperty('user_params');
+    expect(jobs()[0]).not.toHaveProperty('operating_scope');
+    expect(JSON.stringify(jobs()[0])).not.toContain(syntheticParameters.scope.pricing_unit);
+    expect(JSON.stringify(jobs()[0])).not.toMatch(/49763|合成核对表/);
+    finish(jobs()[0]!);
+  }
+  expect(jobs()[0]!.parameter_version).toBe(next);
+  expect(jobs()[0]!.user_params?.[0]?.value).toBe(49763);
+  settle(jobs()[0]!);
+  // The original deadline has passed. A separate recalculation has a bounded budget of its own.
+  time += scheduler.inspect('ws', run).plan.deadline_ms + 1;
+  scheduler.recalculateEconomics('ws', run, next);
+  const expired = jobs()[0]!;
+  time += expired.limits.run_ms;
+  scheduler.tick();
+  expect(launcher.cancelled).toContain(expired.binding.attempt_id);
+  expect(() =>
+    writer.submit(expired.token, 'read_evidence', { id: expired.evidence_ids[0] }),
+  ).toThrow();
+  settle(expired);
+  expect(economicsHistory(view(), run)[0]?.outcome).toBe('interrupted');
+  expect(view().runs.get(run)?.state).toBe('completed');
+  const scopeOnly = save({ ...syntheticParameters, params: [] });
+  scheduler.recalculateEconomics('ws', run, scopeOnly);
+  const scopedOrder = jobs()[0]!;
+  expect(scopedOrder.user_params).toEqual([]);
+  expect(scopedOrder.operating_scope).toEqual(syntheticParameters.scope);
+  expect(scopedOrder.untrusted_fields).toContain('operating_scope');
+  const scopedOutput = output(scopedOrder);
+  scopedOutput.notes = [syntheticParameters.scope.pricing_unit];
+  scopedOutput.missing_user_inputs = [syntheticParameters.scope.deliverable];
+  settle(scopedOrder, scopedOutput);
+  const entry = economicsHistory(view(), run)[0]!;
+  expect(entry.output?.notes).toEqual([]);
+  expect(entry.output?.missing_user_inputs).not.toContain(syntheticParameters.scope.deliverable);
 });
 
 const incidentLog = resolve('workspace/incidents/2026-11-27-d2/events.jsonl');

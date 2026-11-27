@@ -2,6 +2,46 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createMockApi, defaultConfig, playbackRunId, workbenchRunId } from '@radar/mock-api';
 import type { Envelope } from '@radar/contracts';
 
+import { parameterSetSchema } from '@radar/contracts';
+import trial from '../../../fixtures/d2-operating-parameters.json' with { type: 'json' };
+
+it('offers the ready mock opportunity a full economics editing and recalculation cycle', async () => {
+  const api = createMockApi();
+  const ready = (await api.listOpportunities()).find((o) => o.status === '待决策')!;
+  const id = ready.opportunity_id,
+    run = ready.latest_run_id!;
+  const blank = await api.getOperatingParameters(id);
+  const parameters = parameterSetSchema.parse(trial);
+  const saved = await api.saveOperatingParameters(id, {
+    ...blank,
+    ...parameters,
+    scope: { ...trial.scope, pricing_unit: ' ' + trial.scope.pricing_unit + ' ' },
+  });
+  expect(saved.scope).toEqual(trial.scope);
+  await expect(api.saveOperatingParameters(id, blank)).rejects.toThrow('已更新');
+  await expect(api.recalculateEconomics(run, null)).rejects.toThrow('已更新');
+  const receipt = await api.recalculateEconomics(run, saved.version);
+  const history = await api.getEconomicsHistory(run);
+  expect(history[0]).toMatchObject({
+    ...receipt,
+    version: saved.version,
+    output: { status: 'completed' },
+  });
+  expect(history[0]?.metrics.map((m) => m.estimate)).toEqual([48000, 60, 48000, 1, 10]);
+  expect(history[1]?.output?.status).toBe('insufficient_inputs');
+  expect((await api.getRun(run))?.research?.card?.launch?.metrics).toEqual(history[0]?.metrics);
+  history.length = 0;
+  expect(await api.getEconomicsHistory(run)).toHaveLength(2);
+  await api.recordDecision({ opportunity_id: id, action: 'approve' });
+  const cleared = await api.saveOperatingParameters(id, { ...blank, version: saved.version });
+  await api.recalculateEconomics(run, cleared.version);
+  expect((await api.getOpportunity(id))?.decisions).toHaveLength(1);
+  expect((await api.getEconomicsHistory(run))[0]?.output?.status).toBe('insufficient_inputs');
+  expect(await api.getOperatingParameters(id, saved.version)).toEqual(saved);
+  await expect(
+    api.getOperatingParameters((await api.listOpportunities())[0]!.opportunity_id, saved.version),
+  ).rejects.toThrow();
+});
 afterEach(() => vi.useRealTimers());
 it('serves detached opportunity, run, capability, research and task views for UI 01–07', async () => {
   const api = createMockApi();

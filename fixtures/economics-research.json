@@ -1,0 +1,298 @@
+[
+  {
+    "role": "host",
+    "output": {
+      "claims": [
+        {
+          "local_id": "C1",
+          "topic": "payer",
+          "critical": true,
+          "statement": "尚需核对买方",
+          "status": "source_statement_checked",
+          "support": ["demo-evidence"],
+          "opposition": [],
+          "scope": {
+            "buyer_segment": null,
+            "region": null,
+            "channel": null,
+            "time_window": null,
+            "currency": null,
+            "basis": null
+          },
+          "assumptions": [],
+          "gaps": ["缺少成交依据"]
+        }
+      ],
+      "conflicts": [],
+      "follow_ups": [],
+      "candidates": [],
+      "risk_signals": []
+    }
+  },
+  {
+    "role": "reviewer",
+    "output": {
+      "questions": [
+        {
+          "topic": "payer",
+          "judgment": "尚需核对",
+          "status": "unknown",
+          "support": [],
+          "opposition": [],
+          "assumptions": [],
+          "gaps": ["缺少依据"]
+        },
+        {
+          "topic": "offering",
+          "judgment": "尚需核对",
+          "status": "unknown",
+          "support": [],
+          "opposition": [],
+          "assumptions": [],
+          "gaps": ["缺少依据"]
+        },
+        {
+          "topic": "payment_evidence",
+          "judgment": "尚需核对",
+          "status": "unknown",
+          "support": [],
+          "opposition": [],
+          "assumptions": [],
+          "gaps": ["缺少依据"]
+        },
+        {
+          "topic": "demand",
+          "judgment": "尚需核对",
+          "status": "unknown",
+          "support": [],
+          "opposition": [],
+          "assumptions": [],
+          "gaps": ["缺少依据"]
+        },
+        {
+          "topic": "competition",
+          "judgment": "尚需核对",
+          "status": "unknown",
+          "support": [],
+          "opposition": [],
+          "assumptions": [],
+          "gaps": ["缺少依据"]
+        },
+        {
+          "topic": "timing",
+          "judgment": "尚需核对",
+          "status": "unknown",
+          "support": [],
+          "opposition": [],
+          "assumptions": [],
+          "gaps": ["缺少依据"]
+        },
+        {
+          "topic": "delivery",
+          "judgment": "尚需核对",
+          "status": "unknown",
+          "support": [],
+          "opposition": [],
+          "assumptions": [],
+          "gaps": ["缺少依据"]
+        },
+        {
+          "topic": "compliance",
+          "judgment": "尚需核对",
+          "status": "unknown",
+          "support": [],
+          "opposition": [],
+          "assumptions": [],
+          "gaps": ["缺少依据"]
+        }
+      ],
+      "evidence_level": {
+        "level": "E0",
+        "basis": [],
+        "note": "信息有限"
+      },
+      "veto": {
+        "legality": {
+          "result": "unknown",
+          "basis": [],
+          "note": null
+        },
+        "privacy": {
+          "result": "unknown",
+          "basis": [],
+          "note": null
+        },
+        "ip": {
+          "result": "unknown",
+          "basis": [],
+          "note": null
+        },
+        "platform": {
+          "result": "unknown",
+          "basis": [],
+          "note": null
+        },
+        "honesty": {
+          "result": "unknown",
+          "basis": [],
+          "note": null
+        }
+      },
+      "cost_assumption_checks": [
+        {
+          "assumption_id": "reference_hourly_labor",
+          "holds": "unknown",
+          "basis": []
+        },
+        {
+          "assumption_id": "initial_prep",
+          "holds": "unknown",
+          "basis": []
+        }
+      ],
+      "verdict": "insufficient",
+      "verdict_reason": "缺少依据",
+      "risk_signals": []
+    }
+  },
+  {
+    "role": "editor",
+    "output": {
+      "summary": "证据不足，暂不能判断",
+      "payer": {
+        "statement": "待核对",
+        "claims": []
+      },
+      "offering": {
+        "statement": "待核对",
+        "claims": []
+      },
+      "transaction_event": {
+        "channel": null,
+        "buyer_segment": null,
+        "offer": null,
+        "window_days": null,
+        "success_definition": null
+      },
+      "numbers": [],
+      "raw_materials": [
+        {
+          "item": "样片",
+          "claims": [],
+          "evidence_refs": ["demo-evidence"]
+        }
+      ],
+      "timing": {
+        "signals": [],
+        "remaining_heat": "unavailable",
+        "next_review_condition": "取得新材料"
+      },
+      "dimensions": {
+        "demand": {
+          "tier": null,
+          "basis": [],
+          "reason": "缺少依据"
+        },
+        "timing": {
+          "tier": null,
+          "basis": [],
+          "reason": "缺少依据"
+        },
+        "competition": {
+          "tier": null,
+          "basis": [],
+          "reason": "缺少依据"
+        },
+        "acquisition": {
+          "tier": null,
+          "basis": [],
+          "reason": "缺少依据"
+        },
+        "delivery": {
+          "tier": null,
+          "basis": [],
+          "reason": "缺少依据"
+        },
+        "automation": {
+          "tier": null,
+          "basis": [],
+          "reason": "缺少依据"
+        },
+        "aftercare": {
+          "tier": null,
+          "basis": [],
+          "reason": "缺少依据"
+        }
+      },
+      "evidence_level": {
+        "level": "E0",
+        "basis": []
+      },
+      "veto": {
+        "legality": {
+          "result": "unknown",
+          "basis": [],
+          "note": null
+        },
+        "privacy": {
+          "result": "unknown",
+          "basis": [],
+          "note": null
+        },
+        "ip": {
+          "result": "unknown",
+          "basis": [],
+          "note": null
+        },
+        "platform": {
+          "result": "unknown",
+          "basis": [],
+          "note": null
+        },
+        "honesty": {
+          "result": "unknown",
+          "basis": [],
+          "note": null
+        }
+      },
+      "dissent": [],
+      "other_candidates": [],
+      "key_gap": "缺少成交记录",
+      "cheapest_test": {
+        "action": "核对公开报价",
+        "observe": "是否存在可比材料",
+        "falsified_if": "缺少可比材料",
+        "approver": "user"
+      }
+    }
+  },
+  {
+    "role": "researcher",
+    "variant": "d1",
+    "output": {
+      "status": "completed",
+      "answers": [],
+      "sourcing": [],
+      "acquisition_channels": [
+        {
+          "rank": 1,
+          "channel": "论坛",
+          "rationale": "可查阅公开材料",
+          "evidence_refs": ["demo-evidence"],
+          "rules_to_check": []
+        }
+      ],
+      "workflow": [
+        {
+          "step": "整理公开材料",
+          "kind": "prepare",
+          "automation": "manual",
+          "reason": "人工核对"
+        }
+      ],
+      "platform_rules": [],
+      "gaps": ["Q-A1: 缺少依据", "Q-W1: 缺少依据", "Q-P1: 缺少依据", "Q-M1: 缺少依据"],
+      "risk_signals": []
+    }
+  }
+]

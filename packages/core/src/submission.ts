@@ -67,10 +67,16 @@ export function callTool(
     reviewer: 'blind-review',
     editor: 'digesting',
   };
+  const recalculationRead =
+    tool === 'read_evidence' &&
+    binding.variant === 'd2' &&
+    view.recalculationReads.has(binding.attempt_id) &&
+    ['awaiting-decision', 'completed'].includes(run.state);
   if (
     stages[binding.role] !== binding.stage_id ||
-    run.stages[binding.stage_id] !== 'running' ||
-    run.state !== (binding.role === 'reviewer' ? 'roundtable' : binding.stage_id)
+    (!recalculationRead &&
+      (run.stages[binding.stage_id] !== 'running' ||
+        run.state !== (binding.role === 'reviewer' ? 'roundtable' : binding.stage_id)))
   )
     throw new Error('Tool unavailable in current stage');
   const permitted = (ref: string) => {

@@ -1,5 +1,6 @@
 import {
   newRun,
+  parameterSnapshotSchema,
   externalUrlSchema,
   type WorkspaceInfo,
   decisionSchema,
@@ -12,6 +13,9 @@ import {
 } from '@radar/contracts';
 import {
   emptyProjection,
+  operatingParameters,
+  checkParameterVersion,
+  economicsHistory,
   decisionError,
   mustGet,
   project,
@@ -26,6 +30,7 @@ import {
   playbackProposal,
   playbackRunId,
 } from './fixtures.js';
+import { simulateEconomics, seedEconomics } from './economics.js';
 export { defaultConfig, fixtureEvents, playbackRunId, workbenchRunId } from './fixtures.js';
 
 export function createMockApi(intervalMs = 1000): RadarApi {
@@ -110,7 +115,39 @@ export function createMockApi(intervalMs = 1000): RadarApi {
         break;
     }
   }
+  const ready = [...view.runs.values()].find((run) => run.state === 'awaiting-decision')!;
+  seedEconomics(emit, ready);
   return {
+    async getOperatingParameters(id, version) {
+      return structuredClone(operatingParameters(view, id, version));
+    },
+    async saveOperatingParameters(id, snapshot) {
+      const parsed = parameterSnapshotSchema.safeParse(snapshot);
+      if (!parsed.success) throw new Error('参数无效');
+      const { version, ...set } = parsed.data;
+      checkParameterVersion(view, id, version);
+      emit(id, 'OperatingParametersSaved', set);
+      return structuredClone(operatingParameters(view, id));
+    },
+    async getEconomicsHistory(id) {
+      return structuredClone(economicsHistory(view, id));
+    },
+    async recalculateEconomics(id, version) {
+      const run = getRun(id);
+      if (
+        !run.config.opportunity_id ||
+        !['awaiting-decision', 'completed'].includes(run.state) ||
+        run.research?.card?.launch?.d1.status !== 'completed'
+      )
+        throw new Error('运行需已到达待决策阶段且已完成公开调研');
+      checkParameterVersion(view, run.config.opportunity_id, version);
+      return simulateEconomics(
+        emit,
+        run,
+        operatingParameters(view, run.config.opportunity_id),
+        economicsHistory(view, id).length + 1,
+      );
+    },
     async getWorkspace() {
       return { ...current };
     },

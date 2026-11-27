@@ -4,6 +4,8 @@ import {
   eventPayloads,
   failureDetails,
   type Binding,
+  type ParameterSnapshot,
+  type EconomicsHistoryEntry,
   type AttemptOutcome,
   type MarketPreference,
   type RecordedDecision,
@@ -19,13 +21,25 @@ import {
 import { register, scopedLaunchIds, projectResearch, type Results } from './role-data.js';
 export {
   decisionError,
+  operatingParameters,
+  economicsHistory,
+  EconomicsError,
+  checkParameterVersion,
   discoveryOpportunity,
   opportunityDetail,
   manualTasks,
 } from './workbench.js';
+import { operatingParameters } from './workbench.js';
+import { computeMetrics } from './metrics.js';
+export { economicsInputGuide } from './economics-inputs.js';
+export { computeMetrics } from './metrics.js';
 import { intakeAssessment } from './assessment.js';
 export function emptyProjection() {
   return {
+    parameters: new Map<string, Map<string, ParameterSnapshot>>(),
+    currentParameterVersion: new Map<string, string>(),
+    recalculationReads: new Set<string>(),
+    economicsAttempts: new Map<string, Map<string, EconomicsHistoryEntry>>(),
     opportunities: new Map<string, Opportunity>(),
     runs: new Map<string, Run>(),
     results: new Map<string, Results>(),
@@ -159,6 +173,15 @@ export function project(view: Projection, event: Envelope): Projection {
     throw new Error('Unsupported event/version: ' + event.event_type);
   const run = () => mustGet(view.runs, event.stream_id);
   switch (event.event_type) {
+    case 'OperatingParametersSaved': {
+      mustGet(view.opportunities, event.stream_id);
+      const set = eventPayloads.OperatingParametersSaved.parse(event.payload);
+      const versions = view.parameters.get(event.stream_id) ?? new Map<string, ParameterSnapshot>();
+      versions.set(event.event_id, { ...set, version: event.event_id });
+      view.parameters.set(event.stream_id, versions);
+      view.currentParameterVersion.set(event.stream_id, event.event_id);
+      break;
+    }
     case 'MarketPreferenceSet':
       if (event.stream_id !== 'workspace')
         throw new Error('Market preference requires workspace stream');
@@ -284,6 +307,24 @@ export function project(view: Projection, event: Envelope): Projection {
       view.leases.set(workerKey(lease), lease);
       if (event.event_type === 'AttemptStarted') {
         const plan = eventPayloads.AttemptStarted.parse(event.payload);
+        if (lease.variant === 'd2') {
+          if (plan.economics_recalculation) view.recalculationReads.add(lease.attempt_id);
+          const version = plan.parameter_version ?? null;
+          if (version) operatingParameters(view, run().config.opportunity_id!, version);
+          const history =
+            view.economicsAttempts.get(event.stream_id) ?? new Map<string, EconomicsHistoryEntry>();
+          history.set(lease.attempt_id, {
+            attempt_id: lease.attempt_id,
+            version,
+            started_at: event.recorded_at,
+            finished_at: null,
+            failure_kind: null,
+            outcome: 'running',
+            output: null,
+            metrics: [],
+          });
+          view.economicsAttempts.set(event.stream_id, history);
+        }
         const frozen = view.frozenInputs.get(event.stream_id);
         view.reviewModes.set(lease.attempt_id, plan.review_mode ?? 'ordinary');
         const launchIds =
@@ -312,6 +353,12 @@ export function project(view: Projection, event: Envelope): Projection {
       }
       break;
     }
+    case 'AttemptCancelRequested':
+    case 'AttemptForceRequested':
+      view.recalculationReads.delete(
+        eventPayloads[event.event_type].parse(event.payload).attempt_id,
+      );
+      break;
     case 'AttemptUnknown':
     case 'AttemptSettled': {
       const settlement =
@@ -319,7 +366,13 @@ export function project(view: Projection, event: Envelope): Projection {
           ? readSettlement(event.event_version, event.payload)
           : null;
       const update = settlement ?? eventPayloads.AttemptUnknown.parse(event.payload);
+      view.recalculationReads.delete(update.attempt_id);
       const binding = mustGet(view.attemptBindings, update.attempt_id);
+      const economics = view.economicsAttempts.get(event.stream_id)?.get(binding.attempt_id);
+      if (economics) {
+        economics.outcome = settlement?.outcome ?? 'unknown';
+        economics.finished_at = settlement ? event.recorded_at : null;
+      }
       if (settlement) {
         const validation = view.validationFailures.get(binding.attempt_id);
         view.validationFailures.delete(binding.attempt_id);
@@ -334,6 +387,13 @@ export function project(view: Projection, event: Envelope): Projection {
             ? { kind: 'invalid_output' as const, detail: validation }
             : (settlement.failure ??
               ({ kind: fallback, detail: failureDetails[fallback] } as const));
+          if (
+            economics &&
+            (validation ||
+              settlement.failure ||
+              ['failed', 'policy_violation', 'limited', 'invalid'].includes(settlement.outcome))
+          )
+            economics.failure_kind = reason.kind;
           const { stage_id, role, variant } = binding;
           mustGet(view.stageFailures, binding.run_id)[stage_id] = {
             stage_id,
@@ -349,6 +409,14 @@ export function project(view: Projection, event: Envelope): Projection {
         if (a.role !== binding.role || (a.role === 'researcher' && a.variant !== binding.variant))
           throw new Error('Settlement role mismatch');
         const r = mustGet(view.results, event.stream_id);
+        if (economics && a.role === 'researcher' && a.variant === 'd2') {
+          r.chainEconomics =
+            !!economics.version &&
+            !!operatingParameters(view, run().config.opportunity_id!, economics.version).params
+              .length;
+          economics.output = a.output;
+          economics.metrics = computeMetrics(a.output, r.chainEconomics);
+        }
         register(
           r,
           a,

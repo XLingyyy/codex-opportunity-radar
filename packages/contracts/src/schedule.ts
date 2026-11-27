@@ -22,6 +22,8 @@ const tick = count;
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const legacyArtifactSchema = z.strictObject({ summary: note, evidence_refs: refs });
 export const attemptPlan = z.strictObject({
+  parameter_version: z.uuid().nullable().optional(),
+  economics_recalculation: z.literal(true).optional(),
   thread_id: id,
   turn_id: id,
   round: count.min(1),

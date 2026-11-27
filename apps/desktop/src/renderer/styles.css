@@ -1442,3 +1442,74 @@ textarea.input {
   gap: 10px;
   flex-wrap: wrap;
 }
+
+/* Operating parameters (launch tab) */
+.params-scope {
+  display: grid;
+  grid-template-columns: 1fr 2fr 120px;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.params-scope label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.params-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 14px 12px;
+  margin: 0 0 12px;
+}
+.params-group legend {
+  padding: 0 6px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.param-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) 160px 90px;
+  gap: 10px;
+  align-items: center;
+  padding: 4px 0;
+  font-size: 14px;
+}
+.params-scope input,
+.param-row input,
+.param-row select {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+.param-row input {
+  font-family: var(--mono);
+  text-align: right;
+}
+.params-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.econ-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.econ-history li {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+.econ-history li:last-child {
+  border-bottom: none;
+}

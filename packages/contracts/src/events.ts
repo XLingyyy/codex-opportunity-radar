@@ -1,3 +1,4 @@
+import { parameterSetSchema } from './operating-parameters.js';
 import { scheduleEvents } from './schedule.js';
 import { z } from 'zod';
 import {
@@ -45,6 +46,7 @@ export const gapSubmission = z.strictObject({
 export const finishSubmission = z.strictObject({ reason: note, evidence_refs: refs });
 export const eventPayloads = {
   ...scheduleEvents,
+  OperatingParametersSaved: parameterSetSchema,
   MarketPreferenceSet: z.strictObject({ preference: marketPreferenceSchema.nullable() }),
   OpportunityRegistered: opportunitySchema,
   RunCreated: runSchema,

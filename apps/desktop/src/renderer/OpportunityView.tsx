@@ -248,7 +248,7 @@ export function OpportunityView({
                 onTab={setTab}
               />
             )}
-            {tab === 'launch' && <LaunchTab run={run} />}
+            {tab === 'launch' && <LaunchTab api={api} run={run} />}
             {tab === 'log' && <LogTab run={run} />}
           </div>
         </>

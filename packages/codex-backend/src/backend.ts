@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { rolePrompt, loadRules } from '@radar/core';
 import {
   bindingSchema,
+  failureDetails,
   type BackendAttempt,
   type AttemptPlan,
   type Binding,
@@ -76,9 +77,11 @@ class Session {
   constructor(
     readonly attempt: BackendAttempt,
     readonly profile: Profile,
+    readonly privateEconomics: boolean,
   ) {}
   emit(type: string, data: Wire = {}) {
     if (this.terminal) return;
+    if (this.privateEconomics && type === 'TurnFailed') data = { kind: data.kind };
     this.events.push({
       event_id: randomUUID(),
       stream_id: this.attempt.binding.run_id,
@@ -168,7 +171,11 @@ export class AppServerBackend implements CodexBackend {
     if (!input.workOrder || typeof input.workOrder !== 'object' || Array.isArray(input.workOrder))
       throw new BackendError('policy', 'Attempt requires a workOrder object');
     const cmd = this.options.command ?? command();
-    const s = new Session({ binding, thread_id: null, turn_id: null }, profile);
+    const privateEconomics =
+      binding.variant === 'd2' &&
+      (!!input.workOrder.operating_scope ||
+        (Array.isArray(input.workOrder.user_params) && input.workOrder.user_params.length > 0));
+    const s = new Session({ binding, thread_id: null, turn_id: null }, profile, privateEconomics);
     s.directory = attemptDirectory(
       this.options.workspaceRoot ?? this.options.workspace,
       binding,
@@ -178,10 +185,11 @@ export class AppServerBackend implements CodexBackend {
     this.sessions.set(binding.attempt_id, s);
     let isolation: string[] | undefined;
     const fail = (e: BackendError) => {
-      if (e.kind === 'policy_violation') s.violation = e.message;
+      if (e.kind === 'policy_violation')
+        s.violation = privateEconomics ? failureDetails.policy_violation : e.message;
       s.emit('TurnFailed', {
         kind: e.kind,
-        ...((s.violation || e.kind === 'crash') && { detail: e.message }),
+        ...(!privateEconomics && (s.violation || e.kind === 'crash') && { detail: e.message }),
       });
       void s.client.stop().catch(() => {});
       if (s.violation) writeFileSync(marker, s.violation, { mode: 0o600 });
@@ -253,6 +261,7 @@ export class AppServerBackend implements CodexBackend {
         },
         fail,
         (entry) => {
+          if (privateEconomics) entry = { action: entry.action, method: 'private-d2' };
           if (this.diagnostics.length === 256) this.diagnostics.shift();
           this.diagnostics.push(entry);
           this.options.onAudit?.(entry);
@@ -334,7 +343,7 @@ export class AppServerBackend implements CodexBackend {
         ? await s.client.request('thread/resume', { ...params, threadId: previous.thread_id })
         : await s.client.request('thread/start', {
             ...params,
-            ephemeral: input.ephemeral ?? false,
+            ephemeral: privateEconomics || (input.ephemeral ?? false),
           });
       if (
         (!previous && reply.thread.cliVersion !== expectedVersion) ||
@@ -401,6 +410,8 @@ export class AppServerBackend implements CodexBackend {
       s.directory.close();
       this.sessions.delete(binding.attempt_id);
       if (s.violation) throw new BackendError('policy_violation', s.violation);
+      if (privateEconomics && e instanceof BackendError)
+        throw new BackendError(e.kind, failureDetails[e.kind]);
       throw e;
     }
   }
@@ -446,7 +457,7 @@ export class AppServerBackend implements CodexBackend {
       default: {
         const i = p.item;
         const done = method === 'item/completed';
-        if (done) this.options.observeItem?.(i);
+        if (done && !s.privateEconomics) this.options.observeItem?.(i);
         if (i.type === 'webSearch')
           s.emit(done ? 'SearchCompleted' : 'SearchStarted', {
             query: i.query,

@@ -1,5 +1,9 @@
 // Inlined by TypeScript in the sandboxed CommonJS preload.
 export const enum DesktopChannel {
+  getOperatingParameters = 'radar:getOperatingParameters',
+  saveOperatingParameters = 'radar:saveOperatingParameters',
+  recalculateEconomics = 'radar:recalculateEconomics',
+  getEconomicsHistory = 'radar:getEconomicsHistory',
   getWorkspace = 'radar:getWorkspace',
   getMarketPreference = 'radar:getMarketPreference',
   setMarketPreference = 'radar:setMarketPreference',

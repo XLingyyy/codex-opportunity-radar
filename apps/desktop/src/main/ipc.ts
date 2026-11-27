@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
 import {
   DesktopChannel as C,
+  parameterSnapshotSchema,
+  economicsHistoryEntrySchema,
   capabilitySchema,
   decisionSchema,
   eventSchema,
@@ -72,6 +74,27 @@ export function registerIpc(
   const none = z.tuple([]),
     run = z.tuple([id]),
     space = workspaceInfoSchema.nullable();
+  handle(
+    C.getOperatingParameters,
+    z.union([z.tuple([uuid]), z.tuple([uuid, uuid.nullable().optional()])]),
+    parameterSnapshotSchema,
+    (_, id, version?: string | null) => api.getOperatingParameters(id, version),
+  );
+  handle(
+    C.saveOperatingParameters,
+    z.tuple([uuid, parameterSnapshotSchema]),
+    parameterSnapshotSchema,
+    (_, id, input) => api.saveOperatingParameters(id, input),
+  );
+  handle(
+    C.recalculateEconomics,
+    z.tuple([id, uuid.nullable()]),
+    z.strictObject({ attempt_id: id }),
+    (_, id, version) => api.recalculateEconomics(id, version),
+  );
+  handle(C.getEconomicsHistory, run, z.array(economicsHistoryEntrySchema), (_, id) =>
+    api.getEconomicsHistory(id),
+  );
   handle(C.getWorkspace, none, space, () => api.getWorkspace());
   const market = marketPreferenceSchema.nullable();
   handle(C.getMarketPreference, none, market, () => api.getMarketPreference());

@@ -5,6 +5,7 @@ import {
   reviewTopics,
   editorMetrics,
   formulas,
+  type OperatingParameter,
   type Binding,
   type Artifact,
   type HostOutput,
@@ -16,7 +17,7 @@ import {
 import { questions, registeredClaims, walkObjects, type Results } from './role-data.js';
 import { evidenceNumber, pinnedCandidate } from './economics-inputs.js';
 import { numericMentions } from './numeric-text.js';
-import { inputUnit, computeFormula } from './metrics.js';
+import { inputUnit, computeMetrics } from './metrics.js';
 
 export interface ValidationInput {
   binding: Pick<Binding, 'role' | 'variant'>;
@@ -26,6 +27,8 @@ export interface ValidationInput {
     source_url: string;
     assessment?: EvidenceAssessment;
   }[];
+  user_params?: OperatingParameter[];
+  hasOperatingScope?: boolean;
   results: Results;
   rules: Rules;
   mode: 'deep_dive' | 'discovery';
@@ -55,7 +58,12 @@ function references(a: Artifact, c: ValidationInput, check: Check) {
       if (key === 'question_id') permitted = qs;
       const field = path ? path + '.' + key : key;
       if (key === 'ref') {
-        check(o.source !== 'user_param', field, 'unknown user parameter');
+        if (o.source === 'user_param')
+          check(
+            c.user_params?.some((p) => p.param_id === v),
+            field,
+            'unknown user parameter',
+          );
         if (o.source === 'evidence') permitted = evidence;
         if (o.source === 'cost_assumption') permitted = assumptions;
       }
@@ -117,6 +125,12 @@ function checkEconomics(d: LaunchEconomicsD2, c: ValidationInput, check: Check) 
     for (const [j, v] of row.candidates.entries()) {
       const candidate = path + '.candidates[' + j + ']';
       check(v.unit === inputUnit(row.input), candidate + '.unit', 'input unit mismatch');
+      if (c.user_params?.length && Object.hasOwn(formulas, row.input))
+        check(
+          v.source === 'missing',
+          candidate,
+          'derived input is computed by the program; use missing',
+        );
       if (v.source === 'missing') {
         check(
           v.ref === null && v.value === null && v.conversion === null,
@@ -142,6 +156,18 @@ function checkEconomics(d: LaunchEconomicsD2, c: ValidationInput, check: Check) 
             'value or conversion absent from excerpt. Use the cited unit and an allowed conversion or mark missing',
           );
       }
+      if (v.source === 'user_param') {
+        const parameter = c.user_params?.find((p) => p.param_id === v.ref);
+        check(
+          parameter &&
+            parameter.param_id === row.input &&
+            parameter.unit === v.unit &&
+            parameter.value === v.value &&
+            v.conversion === null,
+          candidate,
+          'user parameter must match the pinned input, value and unit',
+        );
+      }
       if (v.source === 'cost_assumption') {
         const pin = pinnedCandidate(row.input, c.rules);
         check(
@@ -163,12 +189,22 @@ function checkEconomics(d: LaunchEconomicsD2, c: ValidationInput, check: Check) 
         'inputs[' + id + '/' + input + ']',
         'missing formula input row',
       );
-    try {
-      // Status summarizes the verified inputs. The submitted status may only be downgraded.
-      if (computeFormula(id, d.inputs).kind === 'unavailable') d.status = 'insufficient_inputs';
-    } catch {
-      check(false, 'inputs[' + id + ']', 'computed record exceeds contract');
-    }
+  }
+  try {
+    const privateInputs = !!c.user_params?.length;
+    const metrics = computeMetrics(d, privateInputs);
+    const missing = metrics.flatMap((m) => m.missing_inputs);
+    if (!privateInputs && !c.hasOperatingScope)
+      return { ...d, status: missing.length ? ('insufficient_inputs' as const) : d.status };
+    // Preserve the raw artifact for the text and link checks before publishing the canonical result.
+    return {
+      ...d,
+      notes: [],
+      missing_user_inputs: [...new Set(missing)],
+      status: missing.length ? ('insufficient_inputs' as const) : ('completed' as const),
+    };
+  } catch {
+    check(false, 'inputs', 'computed record exceeds contract');
   }
 }
 function structure(a: Artifact, c: ValidationInput, check: Check) {
@@ -518,9 +554,15 @@ export function validateOutput(raw: unknown, c: ValidationInput) {
   const artifact = parsed.data;
   step('schema', () => {});
   step('references', (check) => references(artifact, c, check));
-  step('structure', (check) => structure(artifact, c, check));
+  let economics: LaunchEconomicsD2 | undefined;
+  step('structure', (check) => {
+    economics = structure(artifact, c, check);
+  });
   step('numbers', (check) => freeText(artifact, c, false, check));
   step('links', (check) => freeText(artifact, c, true, check));
   const failures = checks.filter((item) => !item.passed);
-  return failures.length ? { artifact: null, checks: failures } : { artifact, checks };
+  if (failures.length) return { artifact: null, checks: failures };
+  if (economics && artifact.role === 'researcher' && artifact.variant === 'd2')
+    artifact.output = economics;
+  return { artifact, checks };
 }

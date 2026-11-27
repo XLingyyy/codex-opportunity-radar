@@ -1,0 +1,75 @@
+{
+  "scope": {
+    "pricing_unit": "每批合成样本",
+    "deliverable": "合成核对表",
+    "observation_days": 7
+  },
+  "params": [
+    {
+      "param_id": "price_fen",
+      "value": 48763,
+      "unit": "fen",
+      "basis": "estimate"
+    },
+    {
+      "param_id": "refund_fen",
+      "value": 100,
+      "unit": "fen",
+      "basis": "estimate"
+    },
+    {
+      "param_id": "platform_fee_fen",
+      "value": 500,
+      "unit": "fen",
+      "basis": "estimate"
+    },
+    {
+      "param_id": "direct_cost_fen",
+      "value": 163,
+      "unit": "fen",
+      "basis": "estimate"
+    },
+    {
+      "param_id": "acquisition_min",
+      "value": 5,
+      "unit": "minutes",
+      "basis": "measured"
+    },
+    {
+      "param_id": "communication_min",
+      "value": 10,
+      "unit": "minutes",
+      "basis": "measured"
+    },
+    {
+      "param_id": "production_min",
+      "value": 35,
+      "unit": "minutes",
+      "basis": "measured"
+    },
+    {
+      "param_id": "rework_min",
+      "value": 6,
+      "unit": "minutes",
+      "basis": "measured"
+    },
+    {
+      "param_id": "aftercare_min",
+      "value": 4,
+      "unit": "minutes",
+      "basis": "measured"
+    },
+    {
+      "param_id": "reachable_demand",
+      "value": 12,
+      "unit": "orders",
+      "basis": "measured"
+    },
+    {
+      "param_id": "available_minutes",
+      "value": 600,
+      "unit": "minutes",
+      "basis": "measured"
+    }
+  ]
+}

@@ -1258,6 +1258,53 @@ describe.each([
     }
   });
 
+  it.each([
+    { user_params: [{ param_id: 'price_fen', value: 48763, unit: 'fen', basis: 'estimate' }] },
+    {
+      user_params: [],
+      operating_scope: { pricing_unit: '每组合成样片', deliverable: null, observation_days: null },
+    },
+  ])(
+    'keeps private D2 turns ephemeral and records a fixed policy failure for a forbidden search',
+    async (parameters) => {
+      const d2 = {
+        ...binding,
+        role: 'researcher' as const,
+        variant: 'd2' as const,
+        stage_id: 'launch-research' as const,
+      };
+      const b = backend('normal');
+      b.options.report = certifiedFixture;
+      b.options.input = () => ({
+        endpoint: 'fixture',
+        token: 'fixture',
+        workOrder: {
+          binding: d2,
+          ...parameters,
+        },
+      });
+      const request = vi.spyOn(AppServerClient.prototype, 'request');
+      try {
+        const attempt = await b.start(d2, profile);
+        try {
+          expect(
+            request.mock.calls.find(([method]) => method === 'thread/start')?.[1],
+          ).toMatchObject({ ephemeral: true });
+          const last = (await events(b, attempt)).at(-1)?.payload;
+          expect(last).toMatchObject({ kind: 'policy_violation' });
+          expect(last).not.toHaveProperty('detail');
+          expect(JSON.stringify(b.diagnostics)).not.toContain('每组合成样片');
+          expect(readFileSync(join(root, 'policy-violation-researcher'), 'utf8')).toBe(
+            '该阶段因策略违规停用，请先重新检查能力',
+          );
+        } finally {
+          await b.dispose(attempt);
+        }
+      } finally {
+        request.mockRestore();
+      }
+    },
+  );
   it('stops an unregistered CLI at schema selection', async () => {
     vi.stubEnv('RADAR_FAKE_CLI_VERSION', '0.172.0-preview.1');
     const request = vi.spyOn(AppServerClient.prototype, 'request');

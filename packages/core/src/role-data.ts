@@ -19,6 +19,7 @@ export interface Results {
   card?: EditorCard;
   d1?: LaunchResearchD1;
   d2?: LaunchEconomicsD2;
+  chainEconomics?: boolean;
 }
 export function register(
   results: Results,
@@ -144,7 +145,7 @@ export function projectResearch(run: Run, r: Results): Research | null {
     claims = registeredClaims(r.host),
     editor = r.card,
     review = r.review;
-  const metrics = r.d2 ? computeMetrics(r.d2) : [],
+  const metrics = r.d2 ? computeMetrics(r.d2, r.chainEconomics) : [],
     hourly = metrics.find((m) => m.metric === 'hourly_return_v1');
   const lower = hourly?.interval?.[0] ?? hourly?.estimate,
     reference = rules.cost_assumptions.find(

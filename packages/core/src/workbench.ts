@@ -1,6 +1,29 @@
-import type { Decision, Opportunity, ManualTaskView } from '@radar/contracts';
+import type { Decision, Opportunity, ManualTaskView, ParameterSnapshot } from '@radar/contracts';
 import { type Projection } from './projection.js';
 
+export class EconomicsError extends Error {}
+
+export function operatingParameters(
+  view: Projection,
+  id: string,
+  version?: string | null,
+): ParameterSnapshot {
+  if (!view.opportunities.has(id)) throw new EconomicsError('找不到机会');
+  const versions = view.parameters.get(id);
+  const selected = version === undefined ? view.currentParameterVersion.get(id) : version;
+  if (!selected) return { version: null, params: [], scope: null };
+  const snapshot = versions?.get(selected);
+  if (!snapshot) throw new EconomicsError('找不到该机会的参数版本');
+  return snapshot;
+}
+export function checkParameterVersion(view: Projection, id: string, version: string | null) {
+  if (operatingParameters(view, id).version !== version)
+    throw new EconomicsError('经营参数已更新，请重新读取');
+}
+export function economicsHistory(view: Projection, runId: string) {
+  if (!view.runs.has(runId)) throw new EconomicsError('找不到运行');
+  return [...(view.economicsAttempts.get(runId)?.values() ?? [])].reverse();
+}
 export function discoveryOpportunity(view: Projection, topic?: string): Opportunity {
   const used = new Set([...view.opportunities.values()].map((o) => o.short_code));
   const opportunity_id = crypto.randomUUID();

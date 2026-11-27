@@ -4,6 +4,7 @@ import {
   type FormulaId,
   type LaunchEconomicsD2,
   type Rules,
+  type OperatingParameter,
 } from '@radar/contracts';
 import { inputUnit } from './metrics.js';
 
@@ -68,6 +69,7 @@ export function economicsInputGuide(
   card: EditorCard | undefined,
   evidence: { evidence_id: string; excerpt: string }[],
   rules: Rules,
+  params: OperatingParameter[] = [],
 ) {
   const priceOptions: Candidate[] = [];
   for (const record of card?.numbers ?? []) {
@@ -99,6 +101,13 @@ export function economicsInputGuide(
     }
   }
   return {
+    ...(params.length && {
+      program_computed_inputs: {
+        inputs: ['net_contribution_v1', 'labor_minutes_v1'],
+        submit_as: 'missing',
+        instruction: '保留行并填 missing。程序从前两个公式取得中间结果，并据此复核最终状态。',
+      },
+    }),
     status_with_missing_inputs: 'insufficient_inputs' as const,
     allowed_evidence_conversions: Object.keys(conversions),
     inputs: (Object.keys(formulas) as FormulaId[]).flatMap((formula_id) =>
@@ -106,6 +115,15 @@ export function economicsInputGuide(
         const pin = pinnedCandidate(input, rules);
         const candidates = input === 'price_fen' ? [...priceOptions] : [];
         if (pin) candidates.push(pin);
+        const p = params.find((p) => p.param_id === input);
+        if (p)
+          candidates.push({
+            source: 'user_param',
+            ref: p.param_id,
+            unit: p.unit,
+            value: p.value,
+            conversion: null,
+          });
         return { formula_id, input, unit: inputUnit(input), candidate_options: candidates };
       }),
     ),

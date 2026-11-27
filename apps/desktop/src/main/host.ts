@@ -17,6 +17,8 @@ import {
   type FailureKind,
   type ManualMaterial,
   type MarketPreference,
+  type ParameterSnapshot,
+  parameterSnapshotSchema,
   type RadarApi,
   type RunConfig,
 } from '@radar/contracts';
@@ -31,6 +33,10 @@ import {
   readWorkspaceManifest,
   Scheduler,
   StageRetryError,
+  operatingParameters,
+  economicsHistory,
+  checkParameterVersion,
+  EconomicsError,
   decisionError,
   discoveryOpportunity,
   opportunityDetail,
@@ -232,6 +238,40 @@ export class DesktopHost implements RadarApi {
       const id = s.scheduler.start(s.entry.workspace_id, config);
       return structuredClone(s.view.runs.get(id)!);
     });
+  }
+  private economics<T>(read: (s: Session) => T) {
+    try {
+      return structuredClone(read(this.current()));
+    } catch (error) {
+      if (error instanceof EconomicsError) throw new UserError(error.message);
+      throw error;
+    }
+  }
+  async getOperatingParameters(id: string, version?: string | null) {
+    return this.economics((s) => operatingParameters(s.view, id, version));
+  }
+  async saveOperatingParameters(id: string, input: ParameterSnapshot) {
+    const parsed = parameterSnapshotSchema.safeParse(input);
+    if (!parsed.success) throw new UserError('参数无效');
+    const { version, ...set } = parsed.data;
+    return this.economics((s) => {
+      checkParameterVersion(s.view, id, version);
+      const event = s.writer.append({
+        stream_id: id,
+        event_type: 'OperatingParametersSaved',
+        payload: set,
+        idempotency_key: randomUUID(),
+      });
+      return operatingParameters(s.view, id, event.event_id);
+    });
+  }
+  async recalculateEconomics(id: string, version: string | null) {
+    return this.economics((s) =>
+      s.scheduler.recalculateEconomics(s.entry.workspace_id, id, version),
+    );
+  }
+  async getEconomicsHistory(id: string) {
+    return this.economics((s) => economicsHistory(s.view, id));
   }
   async retryStage(id: string) {
     const s = this.current();

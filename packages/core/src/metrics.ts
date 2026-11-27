@@ -7,7 +7,7 @@ import {
 } from '@radar/contracts';
 
 type Row = LaunchEconomicsD2['inputs'][number];
-export function inputUnit(input: string) {
+export function inputUnit(input: string): 'fen' | 'orders' | 'minutes' {
   if (input.endsWith('_fen') || ['net_contribution_v1', 'reference_hourly_labor'].includes(input))
     return 'fen';
   if (input === 'reachable_demand') return 'orders';
@@ -42,7 +42,11 @@ function calculate(id: FormulaId, values: number[]) {
 }
 // At most five inputs. Evaluate all corners so subtractive costs and denominators
 // use their adverse endpoints too. Never drop a scenario with an invalid divisor.
-export function computeFormula(id: FormulaId, inputs: Row[]): NumberRecord {
+export function computeFormula(
+  id: FormulaId,
+  inputs: Row[],
+  upstream?: ReadonlyMap<string, NumberRecord>,
+): NumberRecord {
   const assumptions: NumberRecord['assumptions'] = [],
     evidence = new Set<string>(),
     missing: string[] = [];
@@ -50,20 +54,29 @@ export function computeFormula(id: FormulaId, inputs: Row[]): NumberRecord {
     multiple = false;
   for (const key of formulas[id]) {
     const candidates = inputs.find((i) => i.formula_id === id && i.input === key)?.candidates ?? [];
-    const values = candidates.flatMap((c) => (c.value === null ? [] : [c.value]));
-    if (!values.length || candidates.some((c) => c.source === 'missing')) {
-      missing.push(key);
+    const derived = upstream?.get(key);
+    const values = derived
+      ? (derived.interval ?? (derived.estimate === null ? [] : [derived.estimate]))
+      : candidates.flatMap((c) => (c.value === null ? [] : [c.value]));
+    if (!values.length || (!derived && candidates.some((c) => c.source === 'missing'))) {
+      missing.push(...(derived?.missing_inputs ?? [key]));
       continue;
     }
-    for (const c of candidates) if (c.source === 'evidence' && c.ref) evidence.add(c.ref);
+    if (derived) {
+      for (const ref of derived.evidence_refs) evidence.add(ref);
+      assumptions.push({ value: key, source: 'formula/' + key }, ...derived.assumptions);
+    } else {
+      for (const candidate of candidates) {
+        if (candidate.source === 'evidence' && candidate.ref) evidence.add(candidate.ref);
+        assumptions.push({
+          value: candidate.source === 'user_param' ? key : key + ' = ' + candidate.value,
+          source: candidate.source + '/' + candidate.ref,
+        });
+      }
+    }
     const lo = Math.min(...values),
       hi = Math.max(...values);
-    multiple ||= candidates.length > 1;
-    for (const candidate of candidates)
-      assumptions.push({
-        value: key + ' = ' + candidate.value,
-        source: candidate.source + '/' + candidate.ref,
-      });
+    multiple ||= derived ? !!derived.interval : candidates.length > 1;
     corners = corners.flatMap((c) =>
       lo === hi
         ? [[...c, lo]]
@@ -107,6 +120,9 @@ export function computeFormula(id: FormulaId, inputs: Row[]): NumberRecord {
     invalidation_conditions: [],
   });
 }
-export function computeMetrics(d2: LaunchEconomicsD2) {
-  return (Object.keys(formulas) as FormulaId[]).map((id) => computeFormula(id, d2.inputs));
+export function computeMetrics(d2: LaunchEconomicsD2, chain = false) {
+  const computed = new Map<string, NumberRecord>();
+  for (const id of Object.keys(formulas) as FormulaId[])
+    computed.set(id, computeFormula(id, d2.inputs, chain ? computed : undefined));
+  return [...computed.values()];
 }

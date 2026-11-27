@@ -279,6 +279,56 @@ it('replays repeated historical decisions and appends only a change of action', 
   await host.restore();
   expect(await host.getOpportunity(opportunity_id)).toEqual(after);
 });
+it('appends private parameter versions once and restores them without logging the payload', async () => {
+  const writer = WorkspaceWriter.open(path!);
+  for (const e of fixtureEvents()) writer.append(e);
+  writer.close();
+  await host.openWorkspace(dialog);
+  const id = (await host.listOpportunities())[0]!.opportunity_id;
+  const before = await host.getOperatingParameters(id);
+  const input = {
+    ...before,
+    params: [
+      {
+        param_id: 'price_fen' as const,
+        value: 98765,
+        unit: 'fen' as const,
+        basis: 'estimate' as const,
+      },
+    ],
+    scope: {
+      pricing_unit: 'synthetic-private-pricing-unit',
+      deliverable: 'synthetic-private-deliverable',
+      observation_days: null,
+    },
+  };
+  const outcomes = await Promise.allSettled([
+    host.saveOperatingParameters(id, input),
+    host.saveOperatingParameters(id, input),
+  ]);
+  expect(outcomes.map((o) => o.status)).toEqual(['fulfilled', 'rejected']);
+  const saved = await host.getOperatingParameters(id);
+  expect(saved.version).toEqual(expect.any(String));
+  expect(saved.params).toEqual(input.params);
+  expect(log.mock.calls).toEqual([['OperatingParametersSaved', saved.version]]);
+  await expect(
+    host.saveOperatingParameters(id, {
+      ...saved,
+      params: [{ ...input.params[0]!, unit: 'minutes' }],
+    }),
+  ).rejects.toThrow('参数无效');
+  // The projected object is detached from the renderer-facing return value.
+  saved.params.length = 0;
+  await host.close();
+  host = make();
+  await host.restore();
+  expect(await host.getOperatingParameters(id, saved.version)).toEqual({
+    ...input,
+    version: saved.version,
+  });
+  expect(await host.getOperatingParameters(id, null)).toEqual(before);
+  await expect(host.recalculateEconomics('missing', saved.version)).rejects.toThrow('找不到运行');
+});
 it('stores workspace market changes and freezes effective markets in RunScheduled', async () => {
   await host.createWorkspace();
   report.checks.forEach((check) => {
