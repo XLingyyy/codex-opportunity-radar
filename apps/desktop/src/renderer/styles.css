@@ -516,6 +516,11 @@ textarea {
 .step-running .step-icon svg {
   animation: spin 2.4s linear infinite;
 }
+.step-waiting .step-icon {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border: 1.5px solid var(--amber);
+}
 .step-pending .step-icon,
 .step-skipped .step-icon,
 .step-cancelled .step-icon {

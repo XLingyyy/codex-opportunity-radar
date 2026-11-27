@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, CircleHelp, CirclePause, CircleX, RefreshCw } from 'lucide-react';
+import {
+  Check,
+  CircleAlert,
+  CircleHelp,
+  CirclePause,
+  CircleX,
+  Hand,
+  RefreshCw,
+} from 'lucide-react';
 import type { ManualTaskView, OpportunityDetail, RadarApi, Run } from '@radar/contracts';
 import { ROLE_LABELS, STAGES, formatClock, type StageId } from './labels';
 import { marketSummary } from './Market';
@@ -178,6 +186,13 @@ export function OpportunityView({
       {run ? (
         <>
           <Pipeline run={run} />
+          {run.run_id === opportunity.latest_run_id && decisionStage === 'running' && (
+            <Notice tone="amber" icon={<Hand size={16} />}>
+              {latestDecision
+                ? '流水线已跑完。可以在右上角改登记的决策，历史会保留。'
+                : '流水线已跑完，正在等你决策：在右上角选择批准、暂停或放弃。程序不会替你决定。'}
+            </Notice>
+          )}
           {run.state === 'failed' && (
             <FailedStage
               api={api}
@@ -280,6 +295,8 @@ function StepIcon({ state }: { state: string }) {
       return <Check size={16} strokeWidth={3} />;
     case 'running':
       return <RefreshCw size={15} strokeWidth={2.5} />;
+    case 'waiting':
+      return <Hand size={15} strokeWidth={2.5} />;
     case 'failed':
       return <CircleX size={16} />;
     case 'blocked':
@@ -296,6 +313,7 @@ function StepIcon({ state }: { state: string }) {
 const STATE_TEXT: Record<string, string> = {
   completed: '已完成',
   running: '进行中',
+  waiting: '等你决策',
   pending: '未开始',
   failed: '失败',
   blocked: '受阻',
@@ -412,7 +430,9 @@ function Pipeline({ run }: { run: Run }) {
   return (
     <ol className="pipeline" aria-label="流水线进度" style={{ listStyle: 'none', padding: 0 }}>
       {STAGES.map((s, i) => {
-        const state = run.stages[s.id as StageId] ?? 'pending';
+        const raw = run.stages[s.id as StageId] ?? 'pending';
+        // The decision stage "runs" while it waits for the human; nothing is computing.
+        const state = s.id === 'awaiting-decision' && raw === 'running' ? 'waiting' : raw;
         const next = STAGES[i + 1];
         const nextState = next ? run.stages[next.id] : undefined;
         return (

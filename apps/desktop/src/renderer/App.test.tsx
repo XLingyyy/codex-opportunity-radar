@@ -146,6 +146,34 @@ describe('renderer with the synthetic mock API', () => {
     expect(retried).toEqual([failed.run_id]);
   });
 
+  it('shows the decision stage as waiting for the user, not as computing', async () => {
+    const base = createMockApi();
+    const [first] = await base.listOpportunities();
+    const detail = (await base.getOpportunity(first!.opportunity_id))!;
+    const waiting: Run = structuredClone(detail.runs[0]!);
+    for (const id of Object.keys(waiting.stages) as (keyof Run['stages'])[]) {
+      waiting.stages[id] = 'completed';
+    }
+    waiting.stages['awaiting-decision'] = 'running';
+    window.radar = {
+      ...base,
+      getOpportunity: async () => ({
+        ...detail,
+        opportunity: { ...detail.opportunity, latest_run_id: waiting.run_id },
+        decisions: [],
+        runs: [waiting],
+      }),
+      getRun: async () => structuredClone(waiting),
+    };
+    render(<App />);
+    expect(await screen.findByText(/正在等你决策/)).toBeTruthy();
+    const pipeline = screen.getByRole('list', { name: '流水线进度' });
+    const step = within(pipeline).getByText('决策').closest('.step') as HTMLElement;
+    expect(step.className).toContain('step-waiting');
+    expect(step.title).toBe('等你决策');
+    expect(pipeline.querySelector('.step-running')).toBeNull();
+  });
+
   it('shows the recorded decision and blocks registering the same one again', async () => {
     render(<App />);
     await screen.findByRole('heading', { name: '独立开发者产品演示短片' });
