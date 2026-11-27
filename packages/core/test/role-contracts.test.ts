@@ -528,7 +528,7 @@ it('scores pinned tiers and the hourly lower bound, suppressing ordinary recomme
   for (const v of Object.values(card.veto)) v.result = 'pass';
   const review = structuredClone(results.review!);
   review.output.verdict = 'supports_action';
-  const r = { ...results, card, review },
+  const r = { ...results, pin: loadRules(undefined, 'legacy'), card, review },
     base = projectResearch(run, r)!;
   expect(base.card).toMatchObject({
     score: 85,
@@ -558,6 +558,49 @@ it('scores pinned tiers and the hourly lower bound, suppressing ordinary recomme
       artifact: { summary: '旧结果', evidence_refs: [] },
     }).artifact,
   ).toBeNull();
+});
+
+it('normalizes seven pinned dimensions and separates deferred hourly return from unknown zeroes', () => {
+  const run = newRun('run', defaultConfig(), results.snapshot!.at);
+  const card = structuredClone(editor);
+  const review = structuredClone(results.review!);
+  review.mode = 'independent';
+  review.output.verdict = 'supports_action';
+  card.evidence_level = { level: 'E2', basis: ['E1'] };
+  for (const v of Object.values(card.veto)) v.result = 'pass';
+  const project = () => projectResearch(run, { ...results, card, review })!.card!;
+  for (const d of ['demand', 'timing', 'competition', 'acquisition'] as const)
+    card.dimensions[d] = {
+      tier: d === 'acquisition' ? 1 : pin.rules.dimensions[d].tiers.at(-1)!.tier,
+      basis: ['E1'],
+      reason: '合成材料',
+    };
+  expect(project()).toMatchObject({
+    score: 71,
+    grade: 'A',
+    recommendable: true,
+    score_basis: { earned: 60, possible: 85 },
+    deferred_dimensions: ['hourly_return'],
+    unknown_dimensions: ['delivery', 'automation', 'aftercare'],
+    dimensions: {
+      hourly_return: { points: null, tier: null },
+      delivery: { points: 0, tier: null },
+    },
+  });
+  card.evidence_level.level = 'E1';
+  expect(project().recommendable).toBe(false);
+  card.evidence_level.level = 'E2';
+  card.dimensions.acquisition.tier = null;
+  expect(project()).toMatchObject({ score: 65, grade: 'B', recommendable: false });
+  for (const d of Object.keys(card.dimensions) as (keyof typeof card.dimensions)[])
+    card.dimensions[d].tier = pin.rules.dimensions[d].tiers.at(-1)!.tier;
+  expect(project()).toMatchObject({ score: 100, grade: 'S', unknown_dimensions: [] });
+  card.dimensions.demand.tier = 2;
+  card.dimensions.automation.tier = 1;
+  // 71/85 rounds to 84; at 73/85 the S threshold is met.
+  expect(project()).toMatchObject({ score: 84, grade: 'A' });
+  card.dimensions.automation.tier = 2;
+  expect(project()).toMatchObject({ score: 86, grade: 'S' });
 });
 
 it('collects bounded, program-generated failures across review topics and validation rules', () => {

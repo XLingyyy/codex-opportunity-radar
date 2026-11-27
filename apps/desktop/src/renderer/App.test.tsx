@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { RadarApi, Run, WorkspaceInfo } from '@radar/contracts';
 import { createMockApi } from '@radar/mock-api';
 import { App } from './App';
-import { fenToYuan, yuanToFen } from './tabs/Economics';
 
 afterEach(() => {
   cleanup();
@@ -203,69 +202,13 @@ describe('renderer with the synthetic mock API', () => {
     expect(await screen.findByText('当前默认：中国大陆 · 闲鱼、小红书')).toBeTruthy();
   });
 
-  it('saves operating parameters and recalculates only the unit economics', async () => {
-    window.location.hash = '#op/OR-2A01/launch';
-    const base = createMockApi();
-    const saved: unknown[] = [];
-    const recalculated: unknown[] = [];
-    window.radar = {
-      ...base,
-      saveOperatingParameters: async (id, snapshot) => {
-        saved.push(snapshot);
-        return base.saveOperatingParameters(id, snapshot);
-      },
-      recalculateEconomics: async (id, version) => {
-        recalculated.push([id, version]);
-        return base.recalculateEconomics(id, version);
-      },
-    };
+  it('shows the deferred hourly return as not scored, apart from unknown dimensions', async () => {
+    window.location.hash = '#op/OR-4C03/card';
     render(<App />);
-    const price = await screen.findByLabelText('试验报价');
-    const recalc = screen.getByRole('button', { name: '用这组参数重算单位经济' });
-    fireEvent.change(price, { target: { value: '480.5' } });
-    fireEvent.change(screen.getByLabelText('制作与交付'), { target: { value: '45' } });
-    fireEvent.change(screen.getByLabelText('制作与交付的依据'), { target: { value: 'measured' } });
-    expect((recalc as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: '保存参数' }));
-    expect(await screen.findByText('参数已保存。')).toBeTruthy();
-    expect(saved).toEqual([
-      {
-        version: null,
-        scope: null,
-        params: [
-          { param_id: 'price_fen', unit: 'fen', value: 48050, basis: 'estimate' },
-          { param_id: 'production_min', unit: 'minutes', value: 45, basis: 'measured' },
-        ],
-      },
-    ]);
-    expect((screen.getByLabelText('试验报价') as HTMLInputElement).value).toBe('480.5');
-    await waitFor(() => expect((recalc as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(recalc);
-    expect(await screen.findByText('已开始重算单位经济，只会重跑 D2。')).toBeTruthy();
-    expect(recalculated).toHaveLength(1);
-    expect(await screen.findByText('单位经济计算记录')).toBeTruthy();
-  });
-
-  it('refuses malformed amounts instead of guessing', async () => {
-    window.location.hash = '#op/OR-2A01/launch';
-    render(<App />);
-    fireEvent.change(await screen.findByLabelText('试验报价'), { target: { value: '12.345' } });
-    fireEvent.change(screen.getByLabelText('售后'), { target: { value: '约10' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存参数' }));
-    expect(await screen.findByText('这些项的格式不对：试验报价、售后')).toBeTruthy();
-  });
-});
-
-describe('yuan and fen conversion', () => {
-  it('converts exactly without floating point', () => {
-    expect(yuanToFen('0.1')).toBe(10);
-    expect(yuanToFen('19.99')).toBe(1999);
-    expect(yuanToFen('480')).toBe(48000);
-    expect(yuanToFen('1.005')).toBeUndefined();
-    expect(yuanToFen('-1')).toBeUndefined();
-    expect(fenToYuan(10)).toBe('0.1');
-    expect(fenToYuan(1999)).toBe('19.99');
-    expect(fenToYuan(48000)).toBe('480');
-    expect(fenToYuan(5)).toBe('0.05');
+    expect(await screen.findByText('评分明细')).toBeTruthy();
+    const row = screen.getByText('时薪回报').closest('li') as HTMLElement;
+    expect(within(row).getByText('未评')).toBeTruthy();
+    expect(screen.getAllByText('未知 · 按 0 分计').length).toBeGreaterThan(0);
+    expect(screen.getByText(/参评维度共 85 分/)).toBeTruthy();
   });
 });

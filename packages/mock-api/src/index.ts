@@ -15,6 +15,7 @@ import {
   emptyProjection,
   operatingParameters,
   checkParameterVersion,
+  requireLegacyEconomics,
   economicsHistory,
   decisionError,
   mustGet,
@@ -30,7 +31,7 @@ import {
   playbackProposal,
   playbackRunId,
 } from './fixtures.js';
-import { simulateEconomics, seedEconomics } from './economics.js';
+import { simulateEconomics, seedResearch, currentPin } from './economics.js';
 export { defaultConfig, fixtureEvents, playbackRunId, workbenchRunId } from './fixtures.js';
 
 export function createMockApi(intervalMs = 1000): RadarApi {
@@ -115,8 +116,8 @@ export function createMockApi(intervalMs = 1000): RadarApi {
         break;
     }
   }
-  const ready = [...view.runs.values()].find((run) => run.state === 'awaiting-decision')!;
-  seedEconomics(emit, ready);
+  seedResearch(emit, getRun('RUN-0409'), 'legacy');
+  seedResearch(emit, getRun('RUN-0410'), 'current');
   return {
     async getOperatingParameters(id, version) {
       return structuredClone(operatingParameters(view, id, version));
@@ -134,6 +135,7 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     },
     async recalculateEconomics(id, version) {
       const run = getRun(id);
+      requireLegacyEconomics(view, id);
       if (
         !run.config.opportunity_id ||
         !['awaiting-decision', 'completed'].includes(run.state) ||
@@ -208,6 +210,7 @@ export function createMockApi(intervalMs = 1000): RadarApi {
       }
       const run = newRun(crypto.randomUUID(), config, new Date().toISOString());
       emit(run.run_id, 'RunCreated', run);
+      emit(run.run_id, 'RulesPinned', currentPin);
       return structuredClone(getRun(run.run_id));
     },
     async retryStage(id) {

@@ -19,6 +19,7 @@ const dimension = z
 export const rulesSchema = z
   .strictObject({
     rules_version: id.max(100),
+    hourly_return_scoring: z.literal('deferred').optional(),
     currency: z.literal('CNY'),
     money_unit: z.literal('fen'),
     timezone: label,
@@ -52,6 +53,7 @@ export const rulesSchema = z
   .refine(
     (r) =>
       Object.values(r.dimensions).reduce((sum, d) => sum + d.max, 0) === 100 &&
+      (!r.hourly_return_scoring || r.dimensions.hourly_return.max === 15) &&
       r.grades.at(-1)?.min_score === 0 &&
       r.grades.every((g, i) => !i || g.min_score < r.grades[i - 1]!.min_score) &&
       new Set(r.cost_assumptions.map((c) => c.assumption_id)).size === r.cost_assumptions.length,

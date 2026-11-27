@@ -42,6 +42,28 @@ it('offers the ready mock opportunity a full economics editing and recalculation
     api.getOperatingParameters((await api.listOpportunities())[0]!.opportunity_id, saved.version),
   ).rejects.toThrow();
 });
+it('exposes the deferred dimension and normalized score through both mock read APIs', async () => {
+  const api = createMockApi();
+  const run = (await api.getRun('RUN-0410'))!;
+  const card = run.research!.card!;
+  expect(card).toMatchObject({
+    score: 15,
+    score_basis: { earned: 13, possible: 85 },
+    grade: 'C',
+    deferred_dimensions: ['hourly_return'],
+    dimensions: {
+      hourly_return: { tier: null, points: null },
+      delivery: { tier: null, points: 0 },
+    },
+    launch: { d1: { status: 'completed' }, d2: null, metrics: [] },
+  });
+  expect(card.unknown_dimensions).not.toContain('hourly_return');
+  expect((await api.getOpportunity(run.config.opportunity_id!))?.runs[0]?.research?.card).toEqual(
+    card,
+  );
+  await expect(api.recalculateEconomics(run.run_id, null)).rejects.toThrow('仅支持重算');
+  expect(await api.getEconomicsHistory(run.run_id)).toEqual([]);
+});
 afterEach(() => vi.useRealTimers());
 it('serves detached opportunity, run, capability, research and task views for UI 01–07', async () => {
   const api = createMockApi();

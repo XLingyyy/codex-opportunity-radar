@@ -48,6 +48,60 @@ export function NumberTile({ record }: { record: NumberRecord }) {
   );
 }
 
+const DIMENSION_LABEL: Record<string, string> = {
+  demand: '需求',
+  timing: '时效',
+  competition: '竞争',
+  hourly_return: '时薪回报',
+  acquisition: '获客',
+  delivery: '交付',
+  automation: '自动化',
+  aftercare: '售后',
+};
+
+type Dimension = { tier: number | null; points: number | null; basis: string[]; reason: string };
+
+export function ScoreBreakdown({
+  dimensions,
+  deferred,
+  basis,
+}: {
+  dimensions: Record<string, Dimension>;
+  deferred: string[];
+  basis?: { earned: number; possible: number };
+}) {
+  return (
+    <>
+      <ul className="score-dims">
+        {Object.entries(dimensions).map(([id, d]) => {
+          const isDeferred = deferred.includes(id) || d.points === null;
+          return (
+            <li key={id} className={isDeferred ? 'dim-deferred' : undefined}>
+              <span className="dim-name">{DIMENSION_LABEL[id] ?? id}</span>
+              {isDeferred ? (
+                <Chip tone="gray" dashed>
+                  未评
+                </Chip>
+              ) : d.tier === null ? (
+                <Chip tone="amber">未知 · 按 0 分计</Chip>
+              ) : (
+                <span className="num">{d.points} 分</span>
+              )}
+              <span className="secondary dim-reason">{d.reason}</span>
+            </li>
+          );
+        })}
+      </ul>
+      {basis && basis.possible !== 100 && (
+        <p className="secondary" style={{ marginTop: 8 }}>
+          参评维度共 {basis.possible} 分，本机会得 {basis.earned}{' '}
+          分，折算为百分制。“未评”的维度不计入总分，等补证带回数据后再评。
+        </p>
+      )}
+    </>
+  );
+}
+
 export function CardTab({
   run,
   title,
@@ -72,7 +126,7 @@ export function CardTab({
       <section>
         <h2>{title}</h2>
         <div className="chips">
-          <Chip tone="green">证据等级 {card.grade}</Chip>
+          <Chip tone="green">评级 {card.grade}</Chip>
           <Chip tone="gray">
             总分 <span className="num">{card.score} / 100</span> · {card.score_band}
           </Chip>
@@ -85,6 +139,16 @@ export function CardTab({
         <h3>一句话</h3>
         <p className="lead">{card.summary}</p>
       </section>
+      {card.dimensions && (
+        <section>
+          <h3>评分明细</h3>
+          <ScoreBreakdown
+            dimensions={card.dimensions}
+            deferred={card.deferred_dimensions ?? []}
+            basis={card.score_basis}
+          />
+        </section>
+      )}
       <section>
         <h3>关键数字</h3>
         <div className="numbers">

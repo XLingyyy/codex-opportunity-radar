@@ -23,7 +23,7 @@ export function jsonVersion(value: unknown) {
     ),
   );
 }
-export function loadRules(workspace?: string) {
+export function loadRules(workspace?: string, generation: 'current' | 'legacy' = 'current') {
   let text: string | undefined;
   if (workspace)
     try {
@@ -32,10 +32,30 @@ export function loadRules(workspace?: string) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     }
   const contents =
-    text ?? readFileSync(new URL('../rules/default-v1.json', import.meta.url), 'utf8');
+    text ??
+    readFileSync(
+      new URL(
+        generation === 'legacy' ? '../rules/default-v1.json' : '../rules/default-v2.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
   const raw: unknown = JSON.parse(contents.replace(/^\uFEFF/, ''));
-  const rules = rulesSchema.parse(raw);
-  return { rules, rules_version: rules.rules_version + '-' + jsonVersion(raw) };
+  const source = rulesSchema.parse(raw);
+  // Upgrade the effective snapshot only. Never rewrite workspace overrides or historical pins.
+  const rules =
+    generation === 'current' && !source.hourly_return_scoring
+      ? rulesSchema.parse({
+          ...source,
+          rules_version:
+            source.rules_version === 'default-v1' ? 'default-v2' : source.rules_version,
+          hourly_return_scoring: 'deferred',
+        })
+      : source;
+  return {
+    rules,
+    rules_version: rules.rules_version + '-' + jsonVersion(generation === 'legacy' ? raw : rules),
+  };
 }
 export function expandPrompt(
   source: string,

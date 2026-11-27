@@ -1,4 +1,5 @@
 import rulesData from '../../core/rules/default-v1.json' with { type: 'json' };
+import currentRulesData from '../../core/rules/default-v2.json' with { type: 'json' };
 import research from '../../../fixtures/economics-research.json' with { type: 'json' };
 import {
   roleArtifactSchema,
@@ -12,12 +13,17 @@ import {
 import { computeMetrics, economicsInputGuide } from '@radar/core/projection';
 
 type Emit = (stream: string, type: EventName, payload: unknown) => { event_id: string };
-const rules = rulesSchema.parse(rulesData);
+const legacyRules = rulesSchema.parse(rulesData);
+export const currentPin = {
+  rules: rulesSchema.parse(currentRulesData),
+  rules_version: 'default-v2-synthetic',
+};
 function settle(
   emit: Emit,
   run: Run,
   artifact: Artifact,
   generation: number,
+  rulesVersion: string,
   version?: string | null,
 ) {
   const attempt_id = crypto.randomUUID();
@@ -52,7 +58,7 @@ function settle(
     profile: run.config.profiles[artifact.role],
     prompt_version: 'synthetic',
     schema_version: 'synthetic',
-    rules_version: 'synthetic',
+    rules_version: rulesVersion,
     ...(version !== undefined && { parameter_version: version }),
     ...(variant === 'd2' && generation > 1 && { economics_recalculation: true }),
   });
@@ -71,7 +77,7 @@ export function simulateEconomics(
   snapshot: ParameterSnapshot,
   generation: number,
 ) {
-  const guide = economicsInputGuide(undefined, [], rules, snapshot.params);
+  const guide = economicsInputGuide(undefined, [], legacyRules, snapshot.params);
   const output: LaunchEconomicsD2 = {
     inputs: guide.inputs.map(({ formula_id, input, unit, candidate_options }) => ({
       formula_id,
@@ -92,12 +98,17 @@ export function simulateEconomics(
     run,
     { role: 'researcher', variant: 'd2', output },
     generation,
+    'default-v1-synthetic',
     snapshot.version,
   );
   return { attempt_id };
 }
-export function seedEconomics(emit: Emit, run: Run) {
-  emit(run.run_id, 'RulesPinned', { rules, rules_version: 'synthetic' });
+export function seedResearch(emit: Emit, run: Run, generation: 'current' | 'legacy') {
+  const pin =
+    generation === 'legacy'
+      ? { rules: legacyRules, rules_version: 'default-v1-synthetic' }
+      : currentPin;
+  emit(run.run_id, 'RulesPinned', pin);
   const evidence = emit(run.run_id, 'EvidenceSubmitted', {
     binding: {
       workspace_id: 'synthetic',
@@ -110,10 +121,10 @@ export function seedEconomics(emit: Emit, run: Run) {
     },
     model_proposal: {
       source_url: 'https://example.org/synthetic',
-      excerpt: '合成试验材料',
+      excerpt: generation === 'current' ? '合成样本：买家公开询问交付报价' : '合成试验材料',
       locator: '合成样本',
       language: 'zh',
-      proposed_type: 'pain_signal',
+      proposed_type: generation === 'current' ? 'explicit_paid_request' : 'pain_signal',
       reason_refs: [],
     },
     received_at: run.started_at,
@@ -129,7 +140,13 @@ export function seedEconomics(emit: Emit, run: Run) {
     const artifact = roleArtifactSchema.parse(
       JSON.parse(JSON.stringify(item), (_, v) => (v === 'demo-evidence' ? evidence.event_id : v)),
     );
-    receipts.set(artifact.role, settle(emit, run, artifact, 1).result_id);
+    if (generation === 'current' && artifact.role === 'editor')
+      artifact.output.dimensions.demand = {
+        tier: 2,
+        basis: [evidence.event_id],
+        reason: '样本中有明确询价',
+      };
+    receipts.set(artifact.role, settle(emit, run, artifact, 1, pin.rules_version).result_id);
     if (artifact.role === 'reviewer')
       emit(run.run_id, 'ReviewRevealed', {
         evidence_snapshot_id: 'demo-snapshot',
@@ -137,5 +154,6 @@ export function seedEconomics(emit: Emit, run: Run) {
         review_result: receipts.get('reviewer'),
       });
   }
-  simulateEconomics(emit, run, { version: null, scope: null, params: [] }, 1);
+  if (generation === 'legacy')
+    simulateEconomics(emit, run, { version: null, scope: null, params: [] }, 1);
 }

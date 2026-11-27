@@ -50,7 +50,7 @@
    拿不准时降一级；证据不足就用 `unknown`，不要为了填满而升级。
 2. 定证据等级：按 `rules.evidence_levels` 选出快照**实际支持**的最高等级，并列出依据。挂牌、浏览、求免费帮助不能升到 E2；预算和卖家自报不能升到 E3。快照中没有本机会自己的订单记录，所以最高只能到 E3。
 3. 五项合规检查（`legality / privacy / ip / platform / honesty`）逐项给出 `pass / fail / unknown`。`pass` 要有依据；关键规则查不到就是 `unknown`，不要默认通过。任何一项 `fail` 都要写明原因。
-4. 对 `cost_assumptions` 中的每条假设，判断证据是否支持它在本机会中成立：`yes / no / unknown`。
+4. 对 `cost_assumptions` 中的每条假设，判断证据是否支持它在本机会中成立：`yes / no / unknown`。快照缺少依据就填 `unknown`。这些假设本身（如参考人工时薪）不能证明有利可图；你的结论依据付费证据、关键问题和合规检查，不需要估算时薪。
 5. 给出总体结论：
    - `supports_action`：有 E2 及以上证据，关键问题没有 `unknown` 或 `disputed`，合规全部 `pass`；
    - `against`：有合规 `fail`，或反证明确压倒支持证据；

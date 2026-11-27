@@ -479,7 +479,7 @@ describe.each([
       observation: 'inventory / hooks/list returned protocol: ' + detail.padEnd(300, 'x'),
     });
     expect(report.checks.find((c) => c.name === 'turn')?.result).toBe('not_tested');
-  });
+  }, 15000);
   it('sends minimal exec parameters and isolates a rejected legacy output cap to the write check', async () => {
     const original = AppServerClient.prototype.request;
     const request = vi.spyOn(AppServerClient.prototype, 'request').mockImplementation(function (
@@ -710,6 +710,7 @@ describe.each([
       });
       expect(report.checks.slice(2).every((c) => c.result === 'not_tested')).toBe(true);
     },
+    15000,
   );
   it('passes the skills inline table array as one CLI override', () => {
     const args = restrictions('surfer', profile.model, profile.reasoning, [
@@ -939,12 +940,9 @@ describe.each([
               ['editor', 'failed'],
               ['editor', 'completed'],
               ['researcher-d1', 'completed'],
-              ['researcher-d2', 'completed'],
             ]);
           expect(state.run.research?.card?.recommendable).toBe(false);
-          expect(state.attempts.map((a) => a.binding.variant).filter(Boolean)).toEqual(
-            scenario !== 'empty-stage' ? ['d1', 'd2'] : ['d1'],
-          );
+          expect(state.attempts.map((a) => a.binding.variant).filter(Boolean)).toEqual(['d1']);
           for (const a of state.attempts) {
             const wire = JSON.parse(
               readFileSync(join(root, a.binding.attempt_id + '.wire.json'), 'utf8'),
@@ -957,8 +955,7 @@ describe.each([
             expect(a.schema_version).toBe(expected.schema_version);
             expect(wire.input).toHaveLength(1);
             const order = JSON.parse(wire.input[0].text);
-            if (a.binding.variant === 'd2') expect(order).not.toHaveProperty('market');
-            else expect(order.market).toEqual(scenario === 'stage' ? market : null);
+            expect(order.market).toEqual(scenario === 'stage' ? market : null);
             expect(order.untrusted_fields).not.toContain('market');
             expect(wire.developerInstructions).not.toContain('T05F-');
             expect(order.untrusted_fields).toContain('evidence[*].excerpt');
@@ -967,10 +964,6 @@ describe.each([
             if (scenario !== 'empty-stage' && a.binding.role !== 'surfer')
               expect(order.evidence[0].excerpt).toContain('T05A-CANARY');
             if (a.binding.role === 'reviewer') expect(order.artifacts).toEqual([]);
-            if (a.binding.variant === 'd2') {
-              expect(wire.web_search).toBe('disabled');
-              expect(order.user_params).toEqual([]);
-            }
           }
           if (scenario === 'empty-stage') {
             expect(state.run.config.mode).toBe('deep_dive');

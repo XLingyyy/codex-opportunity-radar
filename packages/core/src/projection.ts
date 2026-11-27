@@ -25,6 +25,7 @@ export {
   economicsHistory,
   EconomicsError,
   checkParameterVersion,
+  requireLegacyEconomics,
   discoveryOpportunity,
   opportunityDetail,
   manualTasks,

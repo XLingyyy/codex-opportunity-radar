@@ -162,7 +162,17 @@ export function projectResearch(run: Run, r: Results): Research | null {
             ? 2
             : 3;
   const scored: NonNullable<NonNullable<Research['card']>['dimensions']> = {};
+  let earned = 0;
+  let possible = 0;
+  const deferred: string[] = [];
+  const unknown: string[] = [];
   for (const [name, dim] of Object.entries(rules.dimensions)) {
+    if (name === 'hourly_return' && rules.hourly_return_scoring === 'deferred') {
+      deferred.push(name);
+      scored[name] = { tier: null, points: null, basis: [], reason: '未评，等待补证' };
+      continue;
+    }
+    possible += dim.max;
     const judgment =
       name === 'hourly_return'
         ? {
@@ -172,6 +182,8 @@ export function projectResearch(run: Run, r: Results): Research | null {
           }
         : editor?.dimensions[name as keyof EditorCard['dimensions']];
     const tier = dim.tiers.find((t) => t.tier === judgment?.tier);
+    if (!tier) unknown.push(name);
+    earned += tier?.points ?? 0;
     scored[name] = {
       tier: tier?.tier ?? null,
       points: tier?.points ?? 0,
@@ -179,8 +191,7 @@ export function projectResearch(run: Run, r: Results): Research | null {
       reason: judgment?.reason ?? '等待整理',
     };
   }
-  const unknown = Object.keys(scored).filter((k) => scored[k]!.tier === null),
-    score = Object.values(scored).reduce((s, d) => s + d.points, 0);
+  const score = Math.round((earned * 100) / possible);
   const grade = rules.grades.find((g) => score >= g.min_score)!.grade;
   const recommendable =
     !!editor &&
@@ -229,7 +240,14 @@ export function projectResearch(run: Run, r: Results): Research | null {
           summary: editor.summary,
           grade,
           score,
-          score_band: grade.slice(0, 480) + ' 档 · ' + unknown.length + ' 项未知',
+          score_band:
+            grade.slice(0, 480) +
+            ' 档 · ' +
+            unknown.length +
+            ' 项未知' +
+            (deferred.length ? ' · ' + deferred.length + ' 项未评' : ''),
+          score_basis: { earned, possible },
+          deferred_dimensions: deferred,
           unknown_dimensions: unknown,
           recommendable,
           dimensions: scored,
@@ -263,7 +281,7 @@ export function projectResearch(run: Run, r: Results): Research | null {
                     : '单位经济缺少输入。'
                   : run.stages['launch-research'] === 'blocked'
                     ? '单位经济交卷未通过校验，无可用计算结果。'
-                    : '等待单位经济整理。')
+                    : '')
             : null,
           ...(r.d1 && { launch: { d1: r.d1, d2: r.d2 ?? null, metrics } }),
         }

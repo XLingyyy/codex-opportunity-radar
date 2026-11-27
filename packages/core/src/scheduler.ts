@@ -43,7 +43,12 @@ import { mustGet, workerKey, type Projection } from './projection.js';
 import { rolePrompt, loadRules } from './prompts.js';
 import { questions, registeredClaims, scopedLaunchIds, type Results } from './role-data.js';
 import { economicsInputGuide } from './economics-inputs.js';
-import { checkParameterVersion, EconomicsError, operatingParameters } from './workbench.js';
+import {
+  checkParameterVersion,
+  requireLegacyEconomics,
+  EconomicsError,
+  operatingParameters,
+} from './workbench.js';
 import { validateOutput } from './validation.js';
 type Stage = Binding['stage_id'];
 export const workOrderUntrustedFields = Object.freeze([
@@ -253,6 +258,7 @@ export class Scheduler {
     const state = this.view(writer);
     const current = state.runs.get(runId);
     if (!current) throw new EconomicsError('找不到运行');
+    requireLegacyEconomics(state.view, runId);
     const opportunityId = current.run.config.opportunity_id;
     if (
       !opportunityId ||
@@ -465,7 +471,12 @@ export class Scheduler {
       (!plan.initial_rules && terminal.has(run.state))
     )
       return false;
-    emit(writer, run.run_id, 'RulesPinned', plan.initial_rules ?? loadRules(writer.directory));
+    emit(
+      writer,
+      run.run_id,
+      'RulesPinned',
+      plan.initial_rules ?? loadRules(writer.directory, 'legacy'),
+    );
     return true;
   }
   private cancelRun(writer: WorkspaceWriter, current: ScheduledRun, reason: string) {
@@ -703,21 +714,13 @@ export class Scheduler {
     )
       return schedule(
         stage,
-        previous?.binding.worker_id ??
-          (stage === 'launch-research' ? 'researcher-d1' : roles[stage]),
+        stage === 'launch-research'
+          ? 'researcher-d1'
+          : (previous?.binding.worker_id ?? roles[stage]),
         1,
       );
     if (!previous.end) return false;
     const success = previous.end.outcome === 'completed';
-    const a = previous.end.artifact;
-    if (
-      success &&
-      stage === 'launch-research' &&
-      a?.role === 'researcher' &&
-      a.variant === 'd1' &&
-      a.output.status === 'completed'
-    )
-      return schedule(stage, 'researcher-d2', 1);
     if (
       stage === 'launch-research' &&
       previous.binding.variant === 'd2' &&

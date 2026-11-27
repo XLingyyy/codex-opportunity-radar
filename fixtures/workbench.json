@@ -1006,6 +1006,24 @@
         "outcome": "exhausted",
         "coverage_met": false
       }
+    },
+    {
+      "run_id": "RUN-0410",
+      "opportunity_id": "10000000-0000-4000-8000-000000000004",
+      "started_at": "2026-11-28T12:00:00+08:00",
+      "state": "awaiting-decision",
+      "stages": {
+        "surfing": "completed",
+        "roundtable": "completed",
+        "blind-review": "completed",
+        "digesting": "completed",
+        "launch-research": "completed",
+        "awaiting-decision": "running"
+      },
+      "surf_result": {
+        "outcome": "covered",
+        "coverage_met": true
+      }
     }
   ]
 }

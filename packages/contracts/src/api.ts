@@ -104,6 +104,8 @@ export const researchSchema = z
         gap: note,
         cheapest_test: note,
         launch_plan: note.nullable(),
+        deferred_dimensions: z.array(label).optional(),
+        score_basis: z.strictObject({ earned: count, possible: count.min(1) }).optional(),
         unknown_dimensions: z.array(label).optional(),
         recommendable: z.boolean().optional(),
         dimensions: z
@@ -111,7 +113,7 @@ export const researchSchema = z
             z.string(),
             z.strictObject({
               tier: count.nullable(),
-              points: count,
+              points: count.nullable(),
               basis: z.array(label),
               reason: note,
             }),

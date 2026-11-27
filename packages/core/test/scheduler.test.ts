@@ -1,4 +1,12 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  readFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -8,7 +16,7 @@ import {
   loadRules,
   operatingParameters,
   economicsHistory,
-  discoveryOpportunity,
+  opportunityDetail,
   type WorkOrder,
   type WorkerLauncher,
 } from '@radar/core';
@@ -161,6 +169,14 @@ it('runs five surfers in three slots, freezes actual submissions and reveals onl
   drain();
   const current = scheduler.inspect('ws', run);
   expect(current.run.state).toBe('awaiting-decision');
+  expect(
+    current.attempts.filter((a) => a.binding.role === 'researcher').map((a) => a.binding.variant),
+  ).toEqual(['d1']);
+  expect(current.run.research?.card).toMatchObject({
+    launch: { d1: { status: 'completed' }, d2: null, metrics: [] },
+    score_basis: { earned: 0, possible: 85 },
+  });
+  expect(current.run.research!.card!.launch_plan).not.toContain('单位经济');
   expect(current.run.surf_result).toEqual({ outcome: 'covered', coverage_met: true });
   expect(current.rounds).toHaveLength(1);
   const reviewer = current.attempts.find((attempt) => attempt.binding.role === 'reviewer')!;
@@ -187,6 +203,8 @@ it('stops after two stagnant rounds and passes the counted gaps into a fresh thr
   expect(current.rounds.map((round) => round.stagnant)).toEqual([1, 2]);
   expect(current.run.surf_result).toEqual({ outcome: 'exhausted', coverage_met: false });
   expect(current.run.stages['launch-research']).toBe('completed');
+  expect(current.run.state).toBe('awaiting-decision');
+  expect(current.run.research?.card?.launch?.d1.status).toBe('not_run_insufficient_evidence');
   expect(current.run.research?.card?.launch_plan).toBe('因证据不足未运行');
   expect(current.attempts.some((a) => a.binding.variant === 'd2')).toBe(false);
 });
@@ -318,7 +336,7 @@ it('replays every durable prefix of a successful run without redoing committed s
             event.event_type === 'AttemptSettled' &&
             scheduleEvents.AttemptSettled.parse(event.payload).outcome === 'completed',
         );
-      expect(commits(writer.readFrom(1))).toHaveLength(6);
+      expect(commits(writer.readFrom(1))).toHaveLength(5);
       expect(events('ReviewRevealed')).toHaveLength(1);
       expect(events('EvidenceSnapshotFrozen')).toHaveLength(1);
       if (length >= receipt.commit_seq)
@@ -440,7 +458,7 @@ it('automatically enforces budgets and keeps a slot reserved until asynchronous 
   }
 });
 
-it('enforces all six role/tool rows and scoped evidence throughout the injection pipeline', () => {
+it('enforces the five pipeline role/tool rows and scoped evidence throughout the injection pipeline', () => {
   const run = scheduler.start('ws', config());
   const allow: Record<string, Tool[]> = {
     surfer: ['read_evidence', 'submit_evidence', 'report_gap', 'request_finish'],
@@ -448,12 +466,10 @@ it('enforces all six role/tool rows and scoped evidence throughout the injection
     reviewer: ['read_evidence'],
     editor: ['read_evidence'],
     d1: ['read_evidence', 'submit_evidence', 'report_gap'],
-    d2: ['read_evidence'],
   };
   let first = '',
     extra = '',
-    linked = '',
-    unlinked = '';
+    linked = '';
   while (jobs().length) {
     const order = jobs()[0]!,
       b = order.binding,
@@ -496,33 +512,26 @@ it('enforces all six role/tool rows and scoped evidence throughout the injection
       );
     if (b.variant) {
       expect(() => writer.submit(order.token, 'read_evidence', { id: extra })).toThrow(/reference/);
-      if (b.variant === 'd1') {
-        linked = submit(order, 'https://d1.example/rules').evidence_id;
-        unlinked = evidenceAckSchema.parse(
-          writer.submit(order.token, 'submit_evidence', {
-            ...proposal,
-            idempotency_key: 'unlinked',
-            source_url: 'https://d1.example/unused',
-          }),
-        ).evidence_id;
-        expect(writer.submit(order.token, 'read_evidence', { id: linked })).toMatchObject({
-          evidence_id: linked,
-        });
-        launcher.live.delete(b.attempt_id);
-        scheduler.settle('ws', b.attempt_id, 'completed', {
-          ...(roleFixture(order) as object),
-          platform_rules: [
-            { platform: '论坛', rule: '需人工核对', status: 'verified', evidence_refs: [linked] },
-          ],
-        });
-        continue;
-      }
-      expect(order.evidence_ids).toContain(linked);
-      expect(order.evidence_ids).not.toContain(unlinked);
+      expect(b.variant).toBe('d1');
+      linked = submit(order, 'https://d1.example/rules').evidence_id;
+      evidenceAckSchema.parse(
+        writer.submit(order.token, 'submit_evidence', {
+          ...proposal,
+          idempotency_key: 'unlinked',
+          source_url: 'https://d1.example/unused',
+        }),
+      );
       expect(writer.submit(order.token, 'read_evidence', { id: linked })).toMatchObject({
         evidence_id: linked,
       });
-      expect(() => writer.submit(order.token, 'read_evidence', { id: unlinked })).toThrow();
+      launcher.live.delete(b.attempt_id);
+      scheduler.settle('ws', b.attempt_id, 'completed', {
+        ...(roleFixture(order) as object),
+        platform_rules: [
+          { platform: '论坛', rule: '需人工核对', status: 'verified', evidence_refs: [linked] },
+        ],
+      });
+      continue;
     }
     finish(order);
   }
@@ -531,15 +540,19 @@ it('enforces all six role/tool rows and scoped evidence throughout the injection
   expect(state.run.evidence).toHaveLength(6);
   expect(state.run.evidence[0]?.assessment.capture_status).toBe('pending');
   expect(researchSchema.parse(state.run.research).card?.recommendable).toBe(false);
-  expect(events('OutputValidated')).toHaveLength(6);
+  expect(events('OutputValidated')).toHaveLength(5);
   expect(events('AttemptSettled').every((e) => e.event_version === 2)).toBe(true);
 });
 it('pins workspace overrides once across restart and records only a hash for invalid surfer output', () => {
-  const rules = loadRules().rules;
+  const rules = loadRules(undefined, 'legacy').rules;
   rules.rules_version = 'fixture';
   writeFileSync(join(dir, 'rules.json'), JSON.stringify(rules));
   const run = scheduler.start('ws', config());
   const version = jobs()[0]!.rules_version;
+  expect(
+    scheduleEvents.RulesPinned.parse(events('RulesPinned')[0]!.payload).rules.hourly_return_scoring,
+  ).toBe('deferred');
+  expect(JSON.parse(readFileSync(join(dir, 'rules.json'), 'utf8'))).toEqual(rules);
   writeFileSync(join(dir, 'rules.json'), '{"invalid":true}');
   restart();
   launcher.live.clear();
@@ -784,60 +797,55 @@ it.each([
   expect(events('StageRetryRequested')).toHaveLength(1);
 });
 
-it('restarts only D2 when reopening after a durable launch-stage retry request', () => {
+it('restarts only D1 after a durable launch-stage retry request', () => {
   const run = scheduler.start('ws', config());
   submit(jobs()[0]!);
-  while (jobs()[0]?.binding.variant !== 'd2') finish(jobs()[0]!);
-  const d2 = jobs()[0]!;
-  finish(d2, 'failed');
+  while (jobs()[0]?.binding.variant !== 'd1') finish(jobs()[0]!);
+  const d1 = jobs()[0]!;
+  finish(d1, 'failed');
   scheduler.stopStartingAttempts();
   scheduler.retryStage('ws', run);
   expect(jobs()).toHaveLength(0);
   restart();
   expect(jobs()).toHaveLength(1);
   expect(jobs()[0]).toMatchObject({
-    binding: { variant: 'd2' },
-    input_artifacts: d2.input_artifacts,
+    binding: { variant: 'd1' },
+    input_artifacts: d1.input_artifacts,
   });
   invalid(jobs()[0]!);
   finish(jobs()[0]!);
   expect(scheduler.inspect('ws', run).run.state).toBe('awaiting-decision');
-  expect(launcher.history.filter((o) => o.binding.variant === 'd1')).toHaveLength(1);
+  expect(
+    launcher.history.filter((o) => o.binding.role === 'researcher').map((o) => o.binding.variant),
+  ).toEqual(['d1', 'd1', 'd1']);
 });
 
-it('keeps D1 and reaches a decision after two rejected D2 submissions, including after replay', () => {
-  const run = scheduler.start('ws', config());
-  submit(jobs()[0]!);
-  while (jobs()[0]?.binding.variant !== 'd2') finish(jobs()[0]!);
-  const d2 = jobs()[0]!;
-  invalid(d2);
-  invalid(jobs()[0]!);
-  const final = scheduler.inspect('ws', run).run;
-  expect(final).toMatchObject({
-    state: 'awaiting-decision',
-    stages: { 'launch-research': 'blocked' },
-    research: {
-      card: {
-        launch: { d1: d2.d1, d2: null, metrics: [] },
-        launch_plan: expect.stringContaining('未通过校验'),
-      },
-    },
-  });
-  const ends = events('AttemptSettled')
-    .slice(-2)
-    .map((e) => scheduleEvents.AttemptSettled.parse(e.payload));
-  expect(ends.map((e) => [e.outcome, e.artifact])).toEqual([
-    ['invalid', null],
-    ['failed', null],
-  ]);
-  restart();
-  expect(jobs()).toHaveLength(0);
-  expect(scheduler.inspect('ws', run).run).toEqual(final);
+const legacyLog = readFileSync(resolve('fixtures/legacy-d2-events.jsonl'), 'utf8')
+  .trimEnd()
+  .split('\n')
+  .map((line) => eventSchema.parse(JSON.parse(line)));
+function openLegacy(events: Envelope[]) {
+  const path = mkdtempSync(join(dir, 'legacy-'));
+  writeFileSync(join(path, 'events.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  restart(path);
+  return path;
+}
+it('recovers an interrupted historical launch retry using only the public D1 work order', () => {
+  const retry = legacyLog.findIndex((e) => e.event_type === 'StageRetryRequested');
+  const prefix = legacyLog.slice(0, retry + 1);
+  openLegacy(prefix);
+  const run = prefix.at(-1)!.stream_id;
+  expect(jobs()[0]?.binding.variant).toBe('d1');
+  finish(jobs()[0]!);
+  expect(launcher.history.map((o) => o.binding.variant)).toEqual(['d1']);
+  expect(scheduler.inspect('ws', run).run.state).toBe('awaiting-decision');
+  expect(writer.readFrom(1).slice(0, prefix.length)).toEqual(prefix);
 });
-it('keeps a D2 policy violation terminal even after an invalid submission', () => {
+
+it('keeps a launch policy violation terminal across restart', () => {
   const run = scheduler.start('ws', config());
   submit(jobs()[0]!);
-  while (jobs()[0]?.binding.variant !== 'd2') finish(jobs()[0]!);
+  while (jobs()[0]?.binding.variant !== 'd1') finish(jobs()[0]!);
   invalid(jobs()[0]!);
   const retry = jobs()[0]!;
   launcher.live.delete(retry.binding.attempt_id);
@@ -848,19 +856,51 @@ it('keeps a D2 policy violation terminal even after an invalid submission', () =
     undefined,
     'policy_violation',
   );
+  restart();
   expect(scheduler.inspect('ws', run).run.state).toBe('failed');
-  expect(() => scheduler.retryStage('ws', run)).toThrow();
+  expect(() => scheduler.retryStage('ws', run)).toThrow('策略违规');
+  expect(jobs()).toHaveLength(0);
 });
 
+it('replays settled v1 D2 output, failed attempts, scores and decisions without appending events', () => {
+  const path = openLegacy(legacyLog);
+  const run = events('RunScheduled')[0]!.stream_id;
+  const view = applyEvents(emptySchedule(), writer.readFrom(1)).view;
+  const state = scheduler.inspect('ws', run).run;
+  expect(state).toMatchObject({
+    state: 'completed',
+    stages: { 'launch-research': 'completed', 'awaiting-decision': 'completed' },
+    research: {
+      card: {
+        score: 15,
+        grade: 'C',
+        score_basis: { earned: 15, possible: 100 },
+        dimensions: { hourly_return: { tier: 3, points: 15 } },
+        deferred_dimensions: [],
+        launch: { d1: { status: 'completed' }, d2: { status: 'completed' } },
+      },
+    },
+  });
+  const history = economicsHistory(view, run);
+  expect(history.map((h) => h.outcome)).toEqual(['completed', 'completed', 'failed', 'invalid']);
+  expect(history[0]?.metrics.map((m) => m.estimate)).toEqual([48000, 60, 48000, 1, 10]);
+  expect(history[1]?.output?.status).toBe('insufficient_inputs');
+  expect(history[3]).toMatchObject({ failure_kind: 'invalid_output', output: null, metrics: [] });
+  expect(history[0]?.metrics).toEqual(state.research?.card?.launch?.metrics);
+  expect(
+    opportunityDetail(view, state.config.opportunity_id!)?.decisions.map((d) => d.action),
+  ).toEqual(['approve']);
+  restart(path);
+  expect(scheduler.inspect('ws', run).run).toEqual(state);
+  expect(writer.readFrom(1)).toEqual(legacyLog);
+  expect(launcher.history).toHaveLength(0);
+});
 it('pins opportunity parameters for D2 only and replays isolated recalculations and decisions', () => {
   const view = () => applyEvents(emptySchedule(), writer.readFrom(1)).view;
-  const item = discoveryOpportunity(view(), '合成报价');
-  writer.append({
-    stream_id: item.opportunity_id,
-    event_type: 'OpportunityRegistered',
-    payload: item,
-    idempotency_key: 'demo',
-  });
+  const end = legacyLog.findIndex((e) => e.event_type === 'DecisionRecorded');
+  const path = openLegacy(legacyLog.slice(0, end));
+  const run = events('RunScheduled')[0]!.stream_id;
+  const item = view().opportunities.values().next().value!;
   const save = (set: typeof syntheticParameters) =>
     writer.append({
       stream_id: item.opportunity_id,
@@ -868,9 +908,6 @@ it('pins opportunity parameters for D2 only and replays isolated recalculations 
       payload: parameterSetSchema.parse(set),
       idempotency_key: crypto.randomUUID(),
     }).event_id;
-  const run = scheduler.start('ws', { ...config(), opportunity_id: item.opportunity_id });
-  submit(jobs()[0]!);
-  while (jobs()[0]?.binding.variant !== 'd2') finish(jobs()[0]!);
   function output(order: WorkOrder) {
     const d2 = launchEconomicsD2Schema.parse(roleFixture(order));
     for (const [i, row] of d2.inputs.entries()) {
@@ -883,11 +920,7 @@ it('pins opportunity parameters for D2 only and replays isolated recalculations 
     launcher.live.delete(order.binding.attempt_id);
     scheduler.settle('ws', order.binding.attempt_id, 'completed', d2);
   }
-  const first = jobs()[0]!;
-  const empty = output(first);
-  expect(empty.inputs).toHaveLength(18);
-  expect(empty.inputs.filter((r) => r.candidates[0]?.source === 'cost_assumption')).toHaveLength(2);
-  settle(first);
+  const first = scheduler.inspect('ws', run).attempts.at(-1)!;
   const original = scheduler.inspect('ws', run).run;
   expect(original.research?.card?.launch?.d2?.status).toBe('insufficient_inputs');
   const legacy = writer.readFrom(1).map((event) => {
@@ -916,6 +949,21 @@ it('pins opportunity parameters for D2 only and replays isolated recalculations 
   ).toMatchObject({ evidence_id: active.evidence_ids[0] });
   expect(() => writer.submit(active.token, 'read_evidence', { id: partial })).toThrow();
   expect(() => submit(active)).toThrow();
+  expect(() =>
+    writer.submit(active.token, 'report_gap', {
+      idempotency_key: 'legacy-gap',
+      message: '缺口',
+      next_action: '核对',
+      evidence_refs: [],
+    }),
+  ).toThrow(/unavailable/);
+  expect(() =>
+    writer.submit(active.token, 'request_finish', {
+      idempotency_key: 'legacy-finish',
+      reason: '收工',
+      evidence_refs: [],
+    }),
+  ).toThrow(/unavailable/);
   expect(() => scheduler.recalculateEconomics('ws', run, partial)).toThrow('正忙');
   const full = save(syntheticParameters);
   // Edit a previously pinned value, too. This running attempt must still accept the old quote.
@@ -958,7 +1006,7 @@ it('pins opportunity parameters for D2 only and replays isolated recalculations 
   expect(history[0]?.metrics.map((m) => [m.kind, m.estimate])).toEqual(
     [49000, 60, 49000, 1, 10].map((v) => ['scenario', v]),
   );
-  expect(history.map((h) => h.version)).toEqual([next, partial, null]);
+  expect(history.map((h) => h.version)).toEqual([next, partial, null, null, null]);
   expect(scheduler.inspect('ws', run).run.research?.card?.launch?.metrics).toEqual(
     history[0]?.metrics,
   );
@@ -989,21 +1037,20 @@ it('pins opportunity parameters for D2 only and replays isolated recalculations 
     syntheticParameters.params,
   );
   history = economicsHistory(view(), run);
-  restart();
+  restart(path);
   expect(economicsHistory(view(), run)).toEqual(history);
   expect(jobs()).toHaveLength(0);
-  scheduler.start('ws', { ...config(), opportunity_id: item.opportunity_id });
+  const modern = scheduler.start('ws', { ...config(), opportunity_id: item.opportunity_id });
   submit(jobs()[0]!);
-  while (jobs()[0]?.binding.variant !== 'd2') {
+  while (jobs().length) {
     expect(jobs()[0]).not.toHaveProperty('user_params');
     expect(jobs()[0]).not.toHaveProperty('operating_scope');
     expect(JSON.stringify(jobs()[0])).not.toContain(syntheticParameters.scope.pricing_unit);
     expect(JSON.stringify(jobs()[0])).not.toMatch(/49763|合成核对表/);
     finish(jobs()[0]!);
   }
-  expect(jobs()[0]!.parameter_version).toBe(next);
-  expect(jobs()[0]!.user_params?.[0]?.value).toBe(49763);
-  settle(jobs()[0]!);
+  expect(() => scheduler.recalculateEconomics('ws', modern, next)).toThrow('仅支持重算');
+  expect(economicsHistory(view(), modern)).toEqual([]);
   // The original deadline has passed. A separate recalculation has a bounded budget of its own.
   time += scheduler.inspect('ws', run).plan.deadline_ms + 1;
   scheduler.recalculateEconomics('ws', run, next);
@@ -1047,43 +1094,17 @@ it.skipIf(!existsSync(incidentLog))(
     expect(old.attempts.filter((a) => a.binding.variant === 'd2')).toHaveLength(4);
     scheduler.retryStage('ws', run);
     const order = jobs()[0]!;
-    expect(order).toMatchObject({
-      binding: { variant: 'd2' },
-      user_params: [],
-      previous_validation: { attempt_id: old.attempts.at(-1)!.binding.attempt_id },
-    });
-    expect(order.evidence_ids).toEqual(old.attempts.at(-1)!.evidence_ids);
-    const d2 = launchEconomicsD2Schema.parse(roleFixture(order));
-    for (const row of d2.inputs) {
-      const options = order.economics_input_guide!.inputs.find(
-        (r) => r.formula_id === row.formula_id && r.input === row.input,
-      )!.candidate_options;
-      if (options.length) row.candidates = options;
-    }
-    expect(d2.inputs[0]!.candidates.map((c) => c.value)).toEqual([20000, 9900]);
-    expect(
-      d2.inputs.find((r) => r.input === 'reference_hourly_labor')!.candidates[0],
-    ).toMatchObject({ ref: 'reference_hourly_labor', value: 6000, unit: 'fen', conversion: null });
-    d2.missing_user_inputs = ['退款、平台费、直接成本、各环节用时和可用工时'];
-    launcher.live.delete(order.binding.attempt_id);
-    scheduler.settle('ws', order.binding.attempt_id, 'completed', d2);
+    expect(order.binding.variant).toBe('d1');
+    expect(order).not.toHaveProperty('user_params');
+    expect(order).not.toHaveProperty('previous_validation');
+    finish(order);
     const final = scheduler.inspect('ws', run).run;
     expect(final.state).toBe('awaiting-decision');
-    const launch = final.research!.card!.launch!;
-    expect(launch).toMatchObject({
-      d1: old.run.research!.card!.launch!.d1,
-      d2: { status: 'insufficient_inputs' },
+    expect(final.research?.card?.launch).toMatchObject({
+      d1: { status: 'completed' },
+      d2: null,
+      metrics: [],
     });
-    expect(launch.metrics).toHaveLength(5);
-    for (const m of launch.metrics) {
-      expect(m).toMatchObject({ kind: 'unavailable', estimate: null, interval: null });
-      expect(m.missing_inputs.length).toBeGreaterThan(0);
-    }
-    expect(launch.metrics[0]?.missing_inputs).toEqual([
-      'refund_fen',
-      'platform_fee_fen',
-      'direct_cost_fen',
-    ]);
     expect(launcher.history).toHaveLength(1);
     expect(writer.readFrom(1).slice(0, prefix.length)).toEqual(prefix);
     restart(path);

@@ -20,6 +20,15 @@ export function checkParameterVersion(view: Projection, id: string, version: str
   if (operatingParameters(view, id).version !== version)
     throw new EconomicsError('经营参数已更新，请重新读取');
 }
+export function requireLegacyEconomics(view: Projection, runId: string) {
+  const rules = view.results.get(runId)?.pin?.rules;
+  if (
+    !rules ||
+    rules.hourly_return_scoring === 'deferred' ||
+    !view.economicsAttempts.get(runId)?.size
+  )
+    throw new EconomicsError('仅支持重算已有单位经济历史的旧运行');
+}
 export function economicsHistory(view: Projection, runId: string) {
   if (!view.runs.has(runId)) throw new EconomicsError('找不到运行');
   return [...(view.economicsAttempts.get(runId)?.values() ?? [])].reverse();
