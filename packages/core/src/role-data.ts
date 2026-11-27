@@ -260,7 +260,9 @@ export function projectResearch(run: Run, r: Results): Research | null {
                   ? r.d2.status === 'completed'
                     ? '单位经济已整理。'
                     : '单位经济缺少输入。'
-                  : '等待单位经济整理。')
+                  : run.stages['launch-research'] === 'blocked'
+                    ? '单位经济交卷未通过校验，无可用计算结果。'
+                    : '等待单位经济整理。')
             : null,
           ...(r.d1 && { launch: { d1: r.d1, d2: r.d2 ?? null, metrics } }),
         }

@@ -214,6 +214,8 @@ export function project(view: Projection, event: Envelope): Projection {
         item.failure = mustGet(view.stageFailures, item.run_id)[change.stage_id] ?? null;
       if (change.stage_id === 'blind-review' && item.research && !item.research.review)
         item.research.review_status = change.status === 'failed' ? 'failed' : 'pending';
+      if (change.stage_id === 'launch-research' && change.status === 'blocked')
+        item.research = projectResearch(item, mustGet(view.results, event.stream_id));
       if (change.surf_result) item.surf_result = change.surf_result;
       updateOpportunity(view, item, event.recorded_at);
       break;

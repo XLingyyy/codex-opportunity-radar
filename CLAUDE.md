@@ -8,7 +8,7 @@ Reply to the user in Simplified Chinese. Code, identifiers and commit messages a
 
 ## Division of labour (decided by the user)
 
-- **Backend** (`packages/*`, plus the Electron main and preload processes): implemented by **Codex**, not by Claude. Claude writes the task spec under `docs/tasks/`, runs Codex, then reviews the result, re-runs every check, commits and pushes.
+- **Backend** (`packages/*`, plus the Electron main and preload processes): designed and implemented by **Codex**, not by Claude. Since 2026-11-27 the task spec under `docs/tasks/` states the symptoms, the evidence, the constraints that must hold and the acceptance criteria, and **leaves the root-cause analysis and the design to Codex** (its report starts with both). Claude runs Codex, then reviews the result, re-runs every check, commits and pushes. Prompt text in `packages/core/prompts/` is still written by Claude.
 - **Frontend** (`apps/desktop/src/renderer`): implemented by Claude, following the mockups in `docs/ui/mockups/`. For new UI, Claude first writes image-generation prompts (see `docs/ui/image-prompts.md`); the user generates the images in the GPT web app and brings them back.
 - **Hard design problems**: Claude writes a self-contained review brief; the user takes it to GPT‑6‑pro and brings the answer back as a file in `docs/`.
 - Small, mechanical fixes found during review still go to Codex as a short follow-up task (`T0Xa`, `T0Xb`, …) with the exact diagnosis and expected behaviour.

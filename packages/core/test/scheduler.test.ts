@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -12,6 +12,7 @@ import {
 import { defaultConfig } from '@radar/mock-api';
 import {
   editorMetrics,
+  launchEconomicsD2Schema,
   evidenceAckSchema,
   eventSchema,
   scheduleEvents,
@@ -783,8 +784,7 @@ it('restarts only D2 when reopening after a durable launch-stage retry request',
   submit(jobs()[0]!);
   while (jobs()[0]?.binding.variant !== 'd2') finish(jobs()[0]!);
   const d2 = jobs()[0]!;
-  invalid(d2);
-  invalid(jobs()[0]!);
+  finish(d2, 'failed');
   scheduler.stopStartingAttempts();
   scheduler.retryStage('ws', run);
   expect(jobs()).toHaveLength(0);
@@ -799,3 +799,109 @@ it('restarts only D2 when reopening after a durable launch-stage retry request',
   expect(scheduler.inspect('ws', run).run.state).toBe('awaiting-decision');
   expect(launcher.history.filter((o) => o.binding.variant === 'd1')).toHaveLength(1);
 });
+
+it('keeps D1 and reaches a decision after two rejected D2 submissions, including after replay', () => {
+  const run = scheduler.start('ws', config());
+  submit(jobs()[0]!);
+  while (jobs()[0]?.binding.variant !== 'd2') finish(jobs()[0]!);
+  const d2 = jobs()[0]!;
+  invalid(d2);
+  invalid(jobs()[0]!);
+  const final = scheduler.inspect('ws', run).run;
+  expect(final).toMatchObject({
+    state: 'awaiting-decision',
+    stages: { 'launch-research': 'blocked' },
+    research: {
+      card: {
+        launch: { d1: d2.d1, d2: null, metrics: [] },
+        launch_plan: expect.stringContaining('未通过校验'),
+      },
+    },
+  });
+  const ends = events('AttemptSettled')
+    .slice(-2)
+    .map((e) => scheduleEvents.AttemptSettled.parse(e.payload));
+  expect(ends.map((e) => [e.outcome, e.artifact])).toEqual([
+    ['invalid', null],
+    ['failed', null],
+  ]);
+  restart();
+  expect(jobs()).toHaveLength(0);
+  expect(scheduler.inspect('ws', run).run).toEqual(final);
+});
+it('keeps a D2 policy violation terminal even after an invalid submission', () => {
+  const run = scheduler.start('ws', config());
+  submit(jobs()[0]!);
+  while (jobs()[0]?.binding.variant !== 'd2') finish(jobs()[0]!);
+  invalid(jobs()[0]!);
+  const retry = jobs()[0]!;
+  launcher.live.delete(retry.binding.attempt_id);
+  scheduler.settle(
+    'ws',
+    retry.binding.attempt_id,
+    'policy_violation',
+    undefined,
+    'policy_violation',
+  );
+  expect(scheduler.inspect('ws', run).run.state).toBe('failed');
+  expect(() => scheduler.retryStage('ws', run)).toThrow();
+});
+
+const incidentLog = resolve('workspace/incidents/2026-11-27-d2/events.jsonl');
+it.skipIf(!existsSync(incidentLog))(
+  'recovers the November D2 incident from a copy of its original event stream',
+  () => {
+    const path = mkdtempSync(join(dir, 'incident-'));
+    copyFileSync(incidentLog, join(path, 'events.jsonl'));
+    restart(path);
+    const prefix = writer.readFrom(1);
+    const run = events('RunScheduled').at(-1)!.stream_id;
+    const old = scheduler.inspect('ws', run);
+    expect(old.run.state).toBe('failed');
+    expect(old.retries['launch-research']?.count).toBe(1);
+    expect(old.attempts.filter((a) => a.binding.variant === 'd2')).toHaveLength(4);
+    scheduler.retryStage('ws', run);
+    const order = jobs()[0]!;
+    expect(order).toMatchObject({
+      binding: { variant: 'd2' },
+      user_params: [],
+      previous_validation: { attempt_id: old.attempts.at(-1)!.binding.attempt_id },
+    });
+    expect(order.evidence_ids).toEqual(old.attempts.at(-1)!.evidence_ids);
+    const d2 = launchEconomicsD2Schema.parse(roleFixture(order));
+    for (const row of d2.inputs) {
+      const options = order.economics_input_guide!.inputs.find(
+        (r) => r.formula_id === row.formula_id && r.input === row.input,
+      )!.candidate_options;
+      if (options.length) row.candidates = options;
+    }
+    expect(d2.inputs[0]!.candidates.map((c) => c.value)).toEqual([20000, 9900]);
+    expect(
+      d2.inputs.find((r) => r.input === 'reference_hourly_labor')!.candidates[0],
+    ).toMatchObject({ ref: 'reference_hourly_labor', value: 6000, unit: 'fen', conversion: null });
+    d2.missing_user_inputs = ['退款、平台费、直接成本、各环节用时和可用工时'];
+    launcher.live.delete(order.binding.attempt_id);
+    scheduler.settle('ws', order.binding.attempt_id, 'completed', d2);
+    const final = scheduler.inspect('ws', run).run;
+    expect(final.state).toBe('awaiting-decision');
+    const launch = final.research!.card!.launch!;
+    expect(launch).toMatchObject({
+      d1: old.run.research!.card!.launch!.d1,
+      d2: { status: 'insufficient_inputs' },
+    });
+    expect(launch.metrics).toHaveLength(5);
+    for (const m of launch.metrics) {
+      expect(m).toMatchObject({ kind: 'unavailable', estimate: null, interval: null });
+      expect(m.missing_inputs.length).toBeGreaterThan(0);
+    }
+    expect(launch.metrics[0]?.missing_inputs).toEqual([
+      'refund_fen',
+      'platform_fee_fen',
+      'direct_cost_fen',
+    ]);
+    expect(launcher.history).toHaveLength(1);
+    expect(writer.readFrom(1).slice(0, prefix.length)).toEqual(prefix);
+    restart(path);
+    expect(scheduler.inspect('ws', run).run).toEqual(final);
+  },
+);

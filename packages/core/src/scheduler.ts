@@ -41,6 +41,7 @@ import { mustGet, workerKey, type Projection } from './projection.js';
 
 import { rolePrompt, loadRules } from './prompts.js';
 import { questions, registeredClaims, scopedLaunchIds, type Results } from './role-data.js';
+import { economicsInputGuide } from './economics-inputs.js';
 import { validateOutput } from './validation.js';
 type Stage = Binding['stage_id'];
 export const workOrderUntrustedFields = Object.freeze([
@@ -83,6 +84,7 @@ export interface WorkOrder extends AttemptPlan {
   questions?: ReturnType<typeof questions>;
   d1?: Results['d1'];
   formulas?: { formula_id: string; inputs: readonly string[] }[];
+  economics_input_guide?: ReturnType<typeof economicsInputGuide>;
   user_params?: never[];
   binding: Binding;
   token: string;
@@ -653,6 +655,16 @@ export class Scheduler {
       a.output.status === 'completed'
     )
       return schedule(stage, 'researcher-d2', 1);
+    if (
+      stage === 'launch-research' &&
+      previous.binding.variant === 'd2' &&
+      previous.end.outcome === 'failed' &&
+      previous.failures?.length
+    ) {
+      // Validation retries are exhausted. Preserve the failed attempt and the completed D1.
+      change(writer, current, stage, 'blocked', current.run.state);
+      return true;
+    }
     change(
       writer,
       current,
@@ -790,6 +802,7 @@ export class Scheduler {
       ...(binding.variant === 'd2' && {
         d1: results.d1,
         formulas: Object.entries(formulas).map(([formula_id, inputs]) => ({ formula_id, inputs })),
+        economics_input_guide: economicsInputGuide(results.card, evidence, pin.rules),
         user_params: [],
         cost_assumptions: pin.rules.cost_assumptions,
       }),

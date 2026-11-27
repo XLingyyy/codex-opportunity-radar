@@ -14,6 +14,7 @@ import {
   type EvidenceAssessment,
 } from '@radar/contracts';
 import { questions, registeredClaims, walkObjects, type Results } from './role-data.js';
+import { evidenceNumber, pinnedCandidate } from './economics-inputs.js';
 import { numericMentions } from './numeric-text.js';
 import { inputUnit, computeFormula } from './metrics.js';
 
@@ -101,41 +102,6 @@ function claimStatus(
     }
   }
 }
-type Candidate = LaunchEconomicsD2['inputs'][number]['candidates'][number];
-const conversions = {
-  '元→分': { from: '元', unit: 'fen', factor: 100 },
-  '万元→分': { from: '万元', unit: 'fen', factor: 1000000 },
-  '小时→分钟': { from: '小时', unit: 'minutes', factor: 60 },
-} as const;
-function evidenceNumber(candidate: Candidate, text: string) {
-  const conversion = candidate.conversion?.replace(/\s/g, '');
-  if (candidate.conversion !== null && (!conversion || !Object.hasOwn(conversions, conversion)))
-    return false;
-  const rule = conversion ? conversions[conversion as keyof typeof conversions] : undefined;
-  if (rule && rule.unit !== candidate.unit) return false;
-  for (const match of text.matchAll(
-    /(?<![\d.,+\-])([+-]?\d+(?:\.\d+)?)(?![\d.,])\s*(万元|小时|分钟|元|分|单|个|[%％年月日]|美元|美分)?/g,
-  )) {
-    const prefix = text.slice(0, match.index).trimEnd();
-    const quotedUnit = match[2] ?? (/(?:[¥￥]|RMB)$/i.test(prefix) ? '元' : undefined);
-    if (rule && quotedUnit !== rule.from) continue;
-    if (
-      !rule &&
-      quotedUnit &&
-      quotedUnit !== { fen: '分', minutes: '分钟', orders: '单', count: '个' }[candidate.unit]
-    )
-      continue;
-    // Compare exact decimals, including conversions at the safe-integer boundary.
-    const [whole, fraction = ''] = match[1]!.split('.');
-    const units = BigInt(whole + fraction) * BigInt(rule?.factor ?? 1);
-    if (
-      candidate.value !== null &&
-      units === BigInt(candidate.value) * 10n ** BigInt(fraction.length)
-    )
-      return true;
-  }
-  return false;
-}
 function checkEconomics(d: LaunchEconomicsD2, c: ValidationInput, check: Check) {
   const seen = new Set<string>();
   for (const [i, row] of d.inputs.entries()) {
@@ -173,27 +139,22 @@ function checkEconomics(d: LaunchEconomicsD2, c: ValidationInput, check: Check) 
           check(
             evidenceNumber(v, cited.excerpt),
             candidate,
-            'value or conversion absent from excerpt',
+            'value or conversion absent from excerpt. Use the cited unit and an allowed conversion or mark missing',
           );
       }
       if (v.source === 'cost_assumption') {
-        const assumption = c.rules.cost_assumptions.find((x) => x.assumption_id === v.ref);
+        const pin = pinnedCandidate(row.input, c.rules);
         check(
-          assumption &&
-            assumption.value === v.value &&
-            !v.conversion &&
-            (v.unit === assumption.unit ||
-              (row.input === 'reference_hourly_labor' && assumption.unit === 'fen_per_hour')),
+          pin &&
+            pin.ref === v.ref &&
+            pin.value === v.value &&
+            pin.unit === v.unit &&
+            v.conversion === null,
           candidate,
-          'invalid pinned cost assumption',
+          'invalid pinned cost assumption. Copy the pinned candidate for this input or mark missing',
         );
       }
     }
-    check(
-      d.status !== 'completed' || row.candidates.every((v) => v.source !== 'missing'),
-      path,
-      'completed economics requires all inputs',
-    );
   }
   for (const id of Object.keys(formulas) as (keyof typeof formulas)[]) {
     for (const input of formulas[id])
@@ -203,7 +164,8 @@ function checkEconomics(d: LaunchEconomicsD2, c: ValidationInput, check: Check) 
         'missing formula input row',
       );
     try {
-      computeFormula(id, d.inputs);
+      // Status summarizes the verified inputs. The submitted status may only be downgraded.
+      if (computeFormula(id, d.inputs).kind === 'unavailable') d.status = 'insufficient_inputs';
     } catch {
       check(false, 'inputs[' + id + ']', 'computed record exceeds contract');
     }
@@ -437,6 +399,11 @@ function freeText(a: Artifact, c: ValidationInput, links: boolean, check: Check)
       return;
     }
     if (value && typeof value === 'object') {
+      // A host claim owns both its scope and its evidence references.
+      const citationOwner =
+        a.role === 'host' && /^claims\[\d+\]\.scope$/.test(path)
+          ? owner
+          : (value as Record<string, unknown>);
       for (const [key, child] of Object.entries(value)) {
         if (
           identifiers.has(key) ||
@@ -446,7 +413,7 @@ function freeText(a: Artifact, c: ValidationInput, links: boolean, check: Check)
             child.every((id) => typeof id === 'string'))
         )
           continue;
-        inspect(child, value as Record<string, unknown>, path ? path + '.' + key : key);
+        inspect(child, citationOwner, path ? path + '.' + key : key);
       }
       return;
     }

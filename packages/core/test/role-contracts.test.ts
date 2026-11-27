@@ -25,6 +25,7 @@ import {
   type WorkOrder,
 } from '@radar/core';
 import { numericMentions } from '../src/numeric-text.js';
+import { economicsInputGuide } from '../src/economics-inputs.js';
 import { computeFormula } from '../src/metrics.js';
 import { validateOutput, type ValidationInput } from '../src/validation.js';
 import { projectResearch, registeredClaims, questions, type Results } from '../src/role-data.js';
@@ -262,6 +263,21 @@ it('ignores plain counts and checks numeric claims against local cited excerpts'
     expect(tryText(t, ['E2'])).toBeNull();
   expect(tryText('https://other.example/')).toBeNull();
 });
+it('checks a scope date against only the evidence of its own host claim', () => {
+  const first = structuredClone(host.claims[0]!);
+  first.scope.time_window = '截至2026-11-26';
+  const other = { ...first, local_id: 'C2', support: ['E2'] };
+  expect(check({ role: 'host' }, { ...host, claims: [first] }).artifact).not.toBeNull();
+  expect(check({ role: 'host' }, { ...host, claims: [first, other] }).checks).toEqual([
+    {
+      name: 'numbers',
+      passed: false,
+      detail: 'claims[1].scope.time_window: unsubstantiated numeric text',
+    },
+  ]);
+  first.scope.time_window = '截至2026-11-27';
+  expect(check({ role: 'host' }, { ...host, claims: [first] }).artifact).toBeNull();
+});
 it('checks claim, review, card and public research invariants in validation order', () => {
   const h = { role: 'host' } as const,
     r = { role: 'reviewer' } as const,
@@ -351,6 +367,10 @@ it('verifies evidence values, units, conversions and parameter provenance', () =
     ['示例 1.2万元', '万元→分', 1200000, true],
     ['工时 2小时', '小时→分钟', 120, true],
     ['合成报价 112.5元', '元→分', 1250, false],
+    ['编号 200', null, 200, false],
+    ['预算 ￥2万', '元→分', 200, false],
+    ['预算 1，200元', '元→分', 20000, false],
+    ['预算 1e2元', '元→分', 200, false],
   ] as const) {
     const candidate = structuredClone(d);
     const row =
@@ -387,6 +407,64 @@ it('verifies evidence values, units, conversions and parameter provenance', () =
     expect(check(b, invalid).artifact).toBeNull();
   }
   expect(check(b, { ...d, notes: ['无依据的 88 元'] }).checks[0]?.name).toBe('numbers');
+});
+it('offers only excerpt-backed price options and input-specific pinned costs for the incident shape', () => {
+  const b = { role: 'researcher', variant: 'd2' } as const;
+  const cited = evidence.map((e, i) => ({ ...e, excerpt: ['￥200元', '￥99.00'][i]! }));
+  const price = {
+    ...computeFormula('net_contribution_v1', []),
+    kind: 'observed' as const,
+    metric: 'observed_price',
+    unit: '人民币分 / 项',
+    estimate: 20000,
+    evidence_refs: ['E1'],
+    formula_id: null,
+    missing_inputs: [],
+  };
+  const card = {
+    ...editor,
+    numbers: [
+      price,
+      { ...price, estimate: 9900, unit: '人民币分 / 套餐', evidence_refs: ['E2'] },
+      { ...price, estimate: 9901, evidence_refs: ['E2'] },
+      { ...price, evidence_refs: ['outside'] },
+    ],
+  };
+  const rules = structuredClone(pin.rules);
+  rules.cost_assumptions.find((p) => p.assumption_id === 'reference_hourly_labor')!.value = 7100;
+  const guide = economicsInputGuide(card, cited, rules);
+  const options = (input: string) => guide.inputs.find((r) => r.input === input)!.candidate_options;
+  expect(options('price_fen')).toEqual([
+    { ref: 'E1', value: 20000, conversion: '元→分', unit: 'fen', source: 'evidence' },
+    { ref: 'E2', value: 9900, conversion: '元→分', unit: 'fen', source: 'evidence' },
+  ]);
+  expect(options('reference_hourly_labor')).toEqual([
+    {
+      ref: 'reference_hourly_labor',
+      value: 7100,
+      conversion: null,
+      unit: 'fen',
+      source: 'cost_assumption',
+    },
+  ]);
+  const d = roleSchemas['researcher-d2'].parse(fixture(b));
+  for (const row of d.inputs) if (options(row.input).length) row.candidates = options(row.input);
+  d.status = 'completed';
+  const context = { ...ctx(b), evidence: cited, rules };
+  expect(validateOutput(d, context).artifact?.output).toMatchObject({
+    status: 'insufficient_inputs',
+  });
+  expect(d.status).toBe('completed');
+  for (const [input, candidate] of [
+    ['price_fen', { ...options('price_fen')[0], ref: 'E2' }],
+    ['reference_hourly_labor', { ...options('reference_hourly_labor')[0], value: 6000 }],
+    ['reference_hourly_labor', { ...options('reference_hourly_labor')[0], conversion: '除以60' }],
+    ['production_min', options('initial_prep_min')[0]],
+  ] as const) {
+    const invalid = structuredClone(d);
+    Object.assign(invalid.inputs.find((r) => r.input === input)!.candidates[0]!, candidate);
+    expect(validateOutput(invalid, context).artifact, input).toBeNull();
+  }
 });
 function rows(id: FormulaId, values: number[], upper?: number[]): LaunchEconomicsD2['inputs'] {
   return formulas[id].map((input, i) => ({
