@@ -71,7 +71,7 @@ async function start() {
   const win = new BrowserWindow({
     width: 1300,
     height: 850,
-    show: !smoke,
+    show: false,
     webPreferences: {
       preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)),
       contextIsolation: true,
@@ -82,6 +82,12 @@ async function start() {
     },
   });
   window = win;
+  if (!smoke) {
+    win.once('ready-to-show', () => {
+      win.show();
+      win.focus();
+    });
+  }
   const contents = win.webContents;
   const cleanup = registerIpc(ipcMain, host, page, (sender) => sender === contents);
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));

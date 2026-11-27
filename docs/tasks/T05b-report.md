@@ -80,3 +80,27 @@ Remove-Item Env:RADAR_TEST_NODE
 ```
 
 合入工作区选择页后，在应用中新建一个位于仓库、应用目录和系统临时目录之外的空工作区，再进入“能力与权限”完成检查。前端合入前，也可在开发窗口的开发者工具中分别执行 `await window.radar.createWorkspace()` 和 `await window.radar.runCapabilityCheck()`。**后一个调用会使用审查者本机的真实 Codex。** 预期工作区出现在最近列表中，重启后自动打开；能力报告显示该机实测结果，重开时读取匹配缓存。研究能力通过后再建发现运行，应能按返回的机会 ID 查到对应主题和最新 run。限额、版本不匹配或检查失败时，以界面报告及门控拒绝为准。
+
+## T05b-1
+
+普通启动和开发模式共用[启动脚本](../../apps/desktop/scripts/electron.mjs)。纯函数 `buildDesktopSpawnArgs` 为这两种模式设置 `windowsHide: false`，继承父进程的 `APPDATA`、临时目录和 CLI 配置，并继续从子进程环境中移除 `ELECTRON_RUN_AS_NODE`。只有自检设置 `windowsHide: true` 并重定向到独立配置目录。目录创建、清理和进程启动仍由 `launchDesktop` 负责。
+
+[主进程入口](../../apps/desktop/src/main/index.ts) 以 `show: false` 创建窗口。普通和开发模式在加载页面前注册一次性 `ready-to-show` 监听器，首帧就绪时依次调用 `win.show()` 和 `win.focus()`。自检窗口保持隐藏。
+
+[回归测试](../../apps/desktop/test/electron.test.mjs) 已纳入[根 Vitest 配置](../../vitest.config.ts)。三个用例均通过。
+
+- `keeps the normal window visible and inherits the user environment`
+- `keeps the development window visible and inherits the user environment`
+- `hides the smoke window and isolates its profile`
+
+| 验收命令 | 本次结果 |
+| --- | --- |
+| `npm test` | 通过，13 个文件，194/194，含上述 3 项 |
+| `npm run typecheck` | 通过 |
+| `npm run lint` | 通过 |
+| `npm run format:check` | 通过 |
+| `npm run typecheck:renderer` | 通过 |
+| `npm run test:renderer` | 通过，7/7 |
+| `npm run start -w @radar/desktop -- --test-smoke` | 构建通过。Electron 启动时报告 Windows 沙箱进程无法读取 `node_modules/electron/dist`。该目录的 ACL 含 AppContainer 包 SID 条目，但缺少 `ALL APPLICATION PACKAGES` 条目。npm 报告启动脚本错误码 `2147483651`，未输出 `RADAR_RENDERER_READY`。 |
+
+窗口自检待审查者在 Electron 沙箱可读取安装目录的 Windows 环境复测，预期输出 `RADAR_RENDERER_READY` 并以 0 退出。普通和开发模式的启动参数已通过单测，实际桌面上的显示和聚焦尚待确认。
