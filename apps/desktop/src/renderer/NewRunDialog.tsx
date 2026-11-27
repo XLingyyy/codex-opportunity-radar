@@ -107,12 +107,10 @@ export function NewRunDialog({
     const input: RunConfigInput =
       mode === 'deep_dive'
         ? { mode, opportunity_id: opportunityId, ...common }
-        : { mode, topic: topic.trim(), ...common };
+        : { mode, ...(topic.trim() ? { topic: topic.trim() } : {}), ...common };
     const parsed = runConfigSchema.safeParse(input);
     if (!parsed.success) {
-      setError(
-        mode === 'discovery' && !topic.trim() ? '请填写调研主题。' : '参数不完整或超出范围。',
-      );
+      setError('参数不完整或超出范围。');
       return;
     }
     setBusy(true);
@@ -172,7 +170,7 @@ export function NewRunDialog({
           ) : (
             <input
               className="input"
-              placeholder="调研主题或方向，例如：小微商家节日营销物料"
+              placeholder="选填。留空表示开放探索，例如：小微商家节日营销物料"
               value={topic}
               maxLength={500}
               onChange={(e) => setTopic(e.target.value)}

@@ -4,7 +4,7 @@ import { formatClockSeconds, logText } from '../labels';
 import { Card, Empty, Notice } from '../ui';
 
 export function LaunchTab({ run }: { run: Run }) {
-  const plan = run.research?.card.launch_plan;
+  const plan = run.research?.card?.launch_plan;
   const stage = run.stages['launch-research'];
   if (!plan) {
     return (

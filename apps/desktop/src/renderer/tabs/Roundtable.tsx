@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { CircleAlert, Info, Lock, LockOpen } from 'lucide-react';
 import type { Run } from '@radar/contracts';
 import { CLAIM_STATUS, formatClock } from '../labels';
-import { Card, Chip, Empty } from '../ui';
+import { Card, Chip, Empty, Notice } from '../ui';
 
 type Research = NonNullable<Run['research']>;
 type Claim = Research['claims'][number];
@@ -16,7 +16,14 @@ const refs = (ids: string[]) => (ids.length ? ids.join(', ') : '—');
 export function RoundtableTab({ run }: { run: Run }) {
   const research = run.research;
   const [selected, setSelected] = useState<string | null>(null);
-  if (!research) return <Empty>圆桌尚未开始。冲浪结束并冻结证据快照后才会生成主张表。</Empty>;
+  if (!research)
+    return (
+      <Empty>
+        {run.stages.roundtable === 'running'
+          ? '主持人正在根据冻结的证据快照整理主张表…'
+          : '圆桌尚未开始。冲浪结束并冻结证据快照后才会生成主张表。'}
+      </Empty>
+    );
   const current = research.claims.find((c) => c.program.claim_id === selected);
 
   return (
@@ -126,6 +133,18 @@ export function ReviewPanel({
 }) {
   if (!research) return <Empty>盲审尚未开始。</Empty>;
   const { review } = research;
+  if (!review)
+    return research.review_status === 'failed' ? (
+      <Card title="盲审对照">
+        <Notice tone="red" icon={<CircleAlert size={16} />}>
+          审查员的输出没有通过程序校验，盲审失败。主持人的主张表不受影响；可以在页面上方重试失败的阶段。
+        </Notice>
+      </Card>
+    ) : (
+      <Card title="盲审对照">
+        <Empty>审查员正在基于同一份证据快照独立判断，交卷之后才会揭盲对照。</Empty>
+      </Card>
+    );
   const independent = review.mode === 'independent';
   return (
     <Card title="盲审对照">

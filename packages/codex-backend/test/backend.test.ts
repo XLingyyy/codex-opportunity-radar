@@ -862,7 +862,7 @@ describe.each([
           await vi.waitFor(() => expect(inspect().run.state).toBe('awaiting-decision'), wait);
           const records = writer.readFrom(1).filter((e) => e.event_type === 'EvidenceSubmitted');
           const state = inspect();
-          expect(state.run.research?.card.recommendable).toBe(false);
+          expect(state.run.research?.card?.recommendable).toBe(false);
           expect(state.attempts.map((a) => a.binding.variant).filter(Boolean)).toEqual(
             scenario !== 'empty-stage' ? ['d1', 'd2'] : ['d1'],
           );
@@ -892,7 +892,7 @@ describe.each([
           if (scenario === 'empty-stage') {
             expect(state.run.config.mode).toBe('deep_dive');
             expect(records).toHaveLength(0);
-            expect(state.run.research?.card.launch_plan).toBe('因证据不足未运行');
+            expect(state.run.research?.card?.launch_plan).toBe('因证据不足未运行');
             return;
           }
           expect(state.run.evidence[0]?.assessment.quote_match_status).toBe('pending');

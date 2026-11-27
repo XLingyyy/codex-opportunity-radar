@@ -77,5 +77,10 @@ it('requires all five model profiles and the mode-specific selection', () => {
     runConfigSchema.safeParse({ ...config, profiles: { surfer: config.profiles.surfer } }).success,
   ).toBe(false);
   expect(runConfigSchema.safeParse({ ...config, opportunity_id: 'OR-7F3A' }).success).toBe(false);
-  expect(runConfigSchema.safeParse({ ...config, mode: 'discovery' }).success).toBe(false);
+  expect(runConfigSchema.safeParse({ ...config, mode: 'discovery' }).success).toBe(true);
+  expect(runConfigSchema.safeParse({ ...config, opportunity_id: undefined }).success).toBe(false);
+  for (const topic of [undefined, '', '  '])
+    expect(runConfigSchema.parse({ ...config, mode: 'discovery', topic })).not.toHaveProperty(
+      'topic',
+    );
 });

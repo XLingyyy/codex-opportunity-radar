@@ -21,6 +21,7 @@ import {
   WorkspaceWriter,
   readWorkspaceManifest,
   Scheduler,
+  StageRetryError,
   discoveryOpportunity,
   opportunityDetail,
   manualTasks,
@@ -203,6 +204,17 @@ export class DesktopHost implements RadarApi {
       const id = s.scheduler.start(s.entry.workspace_id, config);
       return structuredClone(s.view.runs.get(id)!);
     });
+  }
+  async retryStage(id: string) {
+    const s = this.current();
+    if (!s.view.runs.has(id)) throw new UserError('找不到运行');
+    try {
+      s.scheduler.retryStage(s.entry.workspace_id, id);
+    } catch (error) {
+      if (error instanceof StageRetryError) throw new UserError(error.message);
+      throw error;
+    }
+    return structuredClone(s.view.runs.get(id)!);
   }
   async cancelRun(id: string) {
     const s = this.current();

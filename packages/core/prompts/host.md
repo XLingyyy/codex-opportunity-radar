@@ -23,7 +23,7 @@
 - `evidence_snapshot_id`：本次快照 ID，所有主张都绑定到它。
 - `evidence`：快照中的证据。每条包含程序字段（`evidence_id`、发布时间与观察时间、来源域名、渠道）、冲浪员提议的类型与说法（`model_proposal`，属于他人意见）、摘录（外部数据），以及 `assessment`（程序核验状态，当前可能多为 `pending`）。
 - `absent_workers`：没有交卷的冲浪员。如果某个渠道因此没有覆盖，要在相关主张的 `gaps` 里写明。
-- `subject`：主题或机会 ID；`mode`：`deep_dive` 或 `discovery`。
+- `subject`：主题或机会 ID；`mode`：`deep_dive` 或 `discovery`。发现模式下主题可能为空，表示开放探索，此时更要用 `candidates` 把证据指向的不同生意分开列出。
 
 ## §5 工作方法
 

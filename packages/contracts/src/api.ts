@@ -51,78 +51,95 @@ import {
   launchEconomicsD2Schema,
 } from './roles/index.js';
 const cardFields = editorCardSchema.shape;
-export const researchSchema = z.strictObject({
-  snapshot_id: id,
-  frozen_at: timestamp,
-  host_model: label,
-  claims: z.array(
-    claimSchema.extend({
-      proposed: claimSchema.shape.proposed.extend({
-        topic: hostOutputSchema.shape.claims.element.shape.topic.optional(),
-        critical: z.boolean().optional(),
-      }),
-    }),
-  ),
-  follow_ups: z
-    .array(hostOutputSchema.shape.follow_ups.element.extend({ claim: id }))
-    .max(3)
-    .optional(),
-  claim_totals: z.strictObject({ corroborated: count, inferred: count, disputed: count }),
-  conflicts: z.array(
-    z.strictObject({ claim_id: id, other_id: id, relation: label, resolution: note }),
-  ),
-  review: z.strictObject({
-    mode: z.enum(['independent', 'ordinary']),
-    submitted_at: timestamp,
-    revealed: z.boolean(),
-    comparison: z.array(
-      z.strictObject({ topic: label.optional(), host: note, reviewer: note, differs: z.boolean() }),
-    ),
-  }),
-  card: z.strictObject({
-    summary: note,
-    grade: label,
-    score: count,
-    score_band: label,
-    recommendation_threshold: count,
-    numbers: z.array(numberRecordSchema),
-    signals: z.array(note),
-    next_review: label,
-    gap: note,
-    cheapest_test: note,
-    launch_plan: note.nullable(),
-    unknown_dimensions: z.array(label).optional(),
-    recommendable: z.boolean().optional(),
-    dimensions: z
-      .record(
-        z.string(),
-        z.strictObject({
-          tier: count.nullable(),
-          points: count,
-          basis: z.array(label),
-          reason: note,
+export const researchSchema = z
+  .strictObject({
+    snapshot_id: id,
+    frozen_at: timestamp,
+    host_model: label,
+    claims: z.array(
+      claimSchema.extend({
+        proposed: claimSchema.shape.proposed.extend({
+          topic: hostOutputSchema.shape.claims.element.shape.topic.optional(),
+          critical: z.boolean().optional(),
         }),
-      )
+      }),
+    ),
+    follow_ups: z
+      .array(hostOutputSchema.shape.follow_ups.element.extend({ claim: id }))
+      .max(3)
       .optional(),
-    payer: cardFields.payer.optional(),
-    offering: cardFields.offering.optional(),
-    transaction_event: cardFields.transaction_event.optional(),
-    dissent: cardFields.dissent.optional(),
-    veto: cardFields.veto.optional(),
-    evidence_level: cardFields.evidence_level.optional(),
-    raw_materials: cardFields.raw_materials.optional(),
-    timing: cardFields.timing.optional(),
-    cheapest_test_details: cardFields.cheapest_test.optional(),
-    other_candidates: cardFields.other_candidates.optional(),
-    launch: z
+    claim_totals: z.strictObject({ corroborated: count, inferred: count, disputed: count }),
+    conflicts: z.array(
+      z.strictObject({ claim_id: id, other_id: id, relation: label, resolution: note }),
+    ),
+    review_status: z.enum(['pending', 'submitted', 'failed']).default('submitted'),
+    review: z
       .strictObject({
-        d1: launchResearchD1Schema,
-        d2: launchEconomicsD2Schema.nullable(),
-        metrics: z.array(numberRecordSchema),
+        mode: z.enum(['independent', 'ordinary']),
+        submitted_at: timestamp,
+        revealed: z.boolean(),
+        comparison: z.array(
+          z.strictObject({
+            topic: label.optional(),
+            host: note,
+            reviewer: note,
+            reviewer_assumptions: z.array(note).max(32).optional(),
+            differs: z.boolean(),
+          }),
+        ),
       })
-      .optional(),
-  }),
-});
+      .nullable(),
+    card: z
+      .strictObject({
+        summary: note,
+        grade: label,
+        score: count,
+        score_band: label,
+        recommendation_threshold: count,
+        numbers: z.array(numberRecordSchema),
+        signals: z.array(note),
+        next_review: label,
+        gap: note,
+        cheapest_test: note,
+        launch_plan: note.nullable(),
+        unknown_dimensions: z.array(label).optional(),
+        recommendable: z.boolean().optional(),
+        dimensions: z
+          .record(
+            z.string(),
+            z.strictObject({
+              tier: count.nullable(),
+              points: count,
+              basis: z.array(label),
+              reason: note,
+            }),
+          )
+          .optional(),
+        payer: cardFields.payer.optional(),
+        offering: cardFields.offering.optional(),
+        transaction_event: cardFields.transaction_event.optional(),
+        dissent: cardFields.dissent.optional(),
+        veto: cardFields.veto.optional(),
+        evidence_level: cardFields.evidence_level.optional(),
+        raw_materials: cardFields.raw_materials.optional(),
+        timing: cardFields.timing.optional(),
+        cheapest_test_details: cardFields.cheapest_test.optional(),
+        other_candidates: cardFields.other_candidates.optional(),
+        launch: z
+          .strictObject({
+            d1: launchResearchD1Schema,
+            d2: launchEconomicsD2Schema.nullable(),
+            metrics: z.array(numberRecordSchema),
+          })
+          .optional(),
+      })
+      .nullable(),
+  })
+  .refine(
+    (r) =>
+      (r.review_status === 'submitted') === (r.review !== null) &&
+      (!r.review || r.review.revealed || !r.review.comparison.length),
+  );
 export const runSchema = z.strictObject({
   run_id: id,
   config: runConfigSchema,
@@ -235,6 +252,7 @@ export interface RadarApi {
   getOpportunity(id: string): Promise<OpportunityDetail | null>;
   getRun(id: string): Promise<Run | null>;
   createRun(config: RunConfig): Promise<Run>;
+  retryStage(run_id: string): Promise<Run>;
   cancelRun(id: string): Promise<Run>;
   subscribeRun(id: string, listener: (event: Envelope) => void): () => void;
   listManualTasks(runId?: string): Promise<ManualTaskView[]>;

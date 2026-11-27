@@ -11,9 +11,11 @@ import {
 import type { z } from 'zod';
 import { emptyProjection, mustGet, project, historicalEvent } from './projection.js';
 
+type BindingStage = Attempt['binding']['stage_id'];
 type Payload<Name extends keyof typeof eventPayloads> = z.infer<(typeof eventPayloads)[Name]>;
 export interface Attempt extends Payload<'AttemptStarted'> {
   unknown: boolean;
+  failures?: string[];
   cancelAt?: number;
   forceRequested?: boolean;
   end?: { outcome: AttemptOutcome; tick: number; resultId: string; artifact: Artifact | null };
@@ -23,6 +25,13 @@ export interface ScheduledRun {
   run: Run;
   attempts: Attempt[];
   rounds: Payload<'RoundEvaluated'>[];
+  retries: Partial<Record<BindingStage, { count: number; from: number }>>;
+  // Remaining elapsed-time budget at the most recent user retry.
+  budgetTick: number;
+  deadline: number;
+  activeBudget: number;
+  budgetFrom: number;
+  drainingAtRetry: Attempt[];
   snapshot?: Payload<'EvidenceSnapshotFrozen'>;
   revealed: boolean;
   previous?: RunState;
@@ -50,6 +59,12 @@ export function applyEvents(state: ReturnType<typeof emptySchedule>, events: Env
         plan,
         run: mustGet(view.runs, event.stream_id),
         attempts: [],
+        retries: {},
+        budgetTick: plan.tick,
+        activeBudget: plan.active_ms,
+        budgetFrom: 0,
+        drainingAtRetry: [],
+        deadline: plan.tick + plan.deadline_ms,
         rounds: [],
         revealed: false,
       });
@@ -57,6 +72,38 @@ export function applyEvents(state: ReturnType<typeof emptySchedule>, events: Env
     const current = runs.get(event.stream_id);
     if (!current) continue;
     switch (event.event_type) {
+      case 'OutputValidated': {
+        const v = scheduleEvents.OutputValidated.parse(event.payload);
+        const attempt = mustGet(attempts, v.attempt_id);
+        attempt.failures = v.checks.filter((c) => !c.passed).flatMap((c) => c.detail.split('\n'));
+        break;
+      }
+      case 'StageRetryRequested': {
+        const retry = scheduleEvents.StageRetryRequested.parse(event.payload);
+        const previous = current.retries[retry.stage_id];
+        current.retries[retry.stage_id] = {
+          count: (previous?.count ?? 0) + 1,
+          from: current.attempts.length,
+        };
+        const draining = current.attempts.filter((a) => !a.end);
+        const stoppedAt = current.attempts
+          .slice(current.budgetFrom)
+          .reduce(
+            (last, a) => Math.max(last, a.end?.tick ?? a.tick),
+            draining.length ? Math.max(retry.tick, current.budgetTick) : current.budgetTick,
+          );
+        current.activeBudget = Math.max(
+          0,
+          current.activeBudget - budgetActiveTime(current, stoppedAt),
+        );
+        current.drainingAtRetry = draining;
+        current.budgetFrom = current.attempts.length;
+        current.budgetTick = retry.tick;
+        current.deadline = retry.tick + Math.max(0, current.deadline - stoppedAt);
+        // Re-evaluate the same failed round, keeping its prior evidence and successful peers.
+        if (retry.stage_id === 'surfing') current.rounds.pop();
+        break;
+      }
       case 'AttemptStarted': {
         const attempt = { ...scheduleEvents.AttemptStarted.parse(event.payload), unknown: false };
         attempts.set(attempt.binding.attempt_id, attempt);
@@ -113,4 +160,11 @@ export function activeTime(attempts: Attempt[], now: number) {
     lastEnd = Math.max(lastEnd, end);
   }
   return elapsed;
+}
+
+// Prior intervals have already been charged when rebasing after a terminal failure.
+export function budgetActiveTime(current: ScheduledRun, now: number) {
+  const attempts = current.attempts.slice(current.budgetFrom);
+  const draining = current.drainingAtRetry.map((a) => ({ ...a, tick: current.budgetTick }));
+  return activeTime([...draining, ...attempts], now);
 }

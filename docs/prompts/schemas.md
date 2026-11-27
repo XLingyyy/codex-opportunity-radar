@@ -111,6 +111,7 @@ type RiskSignal = {
     status: ClaimStatus;
     support: EvidenceRef[];
     opposition: EvidenceRef[];
+    assumptions: Note[];                       // inferred 时至少 1 条
     gaps: Note[];
   }[];
   evidence_level: { level: EvidenceLevel; basis: EvidenceRef[]; note: Note };
@@ -122,7 +123,7 @@ type RiskSignal = {
 }
 ```
 
-程序检查：状态条件同主持人；`level ≥ E1` 时 `basis` 非空；`verdict = supports_action` 要求 `level ≥ E2`、五项 `veto` 全为 `pass`、8 个问题中没有 `unknown` 或 `disputed`，否则无效；`cost_assumption_checks` 覆盖输入中的每个 `assumption_id`。
+程序检查：状态条件同主持人，但审查员没有冲突表，`corroborated` 要求 `opposition` 为空；`level ≥ E1` 时 `basis` 非空；`verdict = supports_action` 要求 `level ≥ E2`、五项 `veto` 全为 `pass`、8 个问题中没有 `unknown` 或 `disputed`，否则无效；`cost_assumption_checks` 覆盖输入中的每个 `assumption_id`。
 
 揭盲后的对照表（`research.review.comparison`）由程序按 `topic` 把主持人主张与审查员意见对齐生成，不由模型输出。
 

@@ -1,7 +1,7 @@
 import { type Opportunity, type ManualTaskView } from '@radar/contracts';
 import { type Projection } from './projection.js';
 
-export function discoveryOpportunity(view: Projection, topic: string): Opportunity {
+export function discoveryOpportunity(view: Projection, topic?: string): Opportunity {
   const used = new Set([...view.opportunities.values()].map((o) => o.short_code));
   const opportunity_id = crypto.randomUUID();
   const digits = opportunity_id.replaceAll('-', '').toUpperCase();
@@ -10,13 +10,14 @@ export function discoveryOpportunity(view: Projection, topic: string): Opportuni
     if (length === digits.length) throw new Error('Duplicate opportunity identity');
     length++;
   }
+  const now = new Date();
   return {
     opportunity_id,
     short_code: 'OR-' + digits.slice(0, length),
-    title: topic,
+    title: topic || '开放发现 · ' + now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }),
     status: '发现中',
     latest_run_id: null,
-    updated_at: new Date().toISOString(),
+    updated_at: now.toISOString(),
   };
 }
 export function opportunityDetail(view: Projection, id: string) {

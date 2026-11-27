@@ -11,6 +11,7 @@ export const enum DesktopChannel {
   getOpportunity = 'radar:getOpportunity',
   getRun = 'radar:getRun',
   createRun = 'radar:createRun',
+  retryStage = 'radar:retryStage',
   cancelRun = 'radar:cancelRun',
   subscribeRun = 'radar:subscribeRun',
   listManualTasks = 'radar:listManualTasks',

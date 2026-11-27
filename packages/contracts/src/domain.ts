@@ -289,14 +289,19 @@ const options = {
   concurrency: positive.default(3),
   profiles: z.record(role, profile),
 };
-export const runConfigSchema = z.discriminatedUnion('mode', [
-  z.strictObject({ mode: z.literal('deep_dive'), opportunity_id: uuid, ...options }),
-  z.strictObject({
-    mode: z.literal('discovery'),
-    topic: label,
-    opportunity_id: uuid.optional(),
-    ...options,
-  }),
-]);
+export const runConfigSchema = z
+  .discriminatedUnion('mode', [
+    z.strictObject({ mode: z.literal('deep_dive'), opportunity_id: uuid, ...options }),
+    z.strictObject({
+      mode: z.literal('discovery'),
+      topic: z.string().trim().max(512).optional(),
+      opportunity_id: uuid.optional(),
+      ...options,
+    }),
+  ])
+  .transform((config) => {
+    if (config.mode === 'discovery' && !config.topic) delete config.topic;
+    return config;
+  });
 export type RunConfigInput = z.input<typeof runConfigSchema>;
 export type RunConfig = z.infer<typeof runConfigSchema>;

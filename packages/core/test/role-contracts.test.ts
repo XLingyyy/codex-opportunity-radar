@@ -366,7 +366,7 @@ it('scores pinned tiers and the hourly lower bound, suppressing ordinary recomme
     unknown_dimensions: ['hourly_return'],
     recommendable: false,
   });
-  expect(projectResearch(run, { ...r, revealed: false })?.review.comparison).toEqual([]);
+  expect(projectResearch(run, { ...r, revealed: false })?.review?.comparison).toEqual([]);
   review.mode = 'independent';
   const d2: LaunchEconomicsD2 = {
     status: 'insufficient_inputs',
@@ -388,4 +388,65 @@ it('scores pinned tiers and the hourly lower bound, suppressing ordinary recomme
       artifact: { summary: '旧结果', evidence_refs: [] },
     }).artifact,
   ).toBeNull();
+});
+
+it('collects bounded, program-generated failures across review topics and validation rules', () => {
+  const b = { role: 'reviewer' } as const;
+  const raw = structuredClone(reviewer);
+  const demand = raw.questions.find((q) => q.topic === 'demand')!;
+  const payer = raw.questions.find((q) => q.topic === 'payer')!;
+  Object.assign(demand, { status: 'inferred', assumptions: ['适用于同类买方'] });
+  Object.assign(payer, { status: 'corroborated', support: ['E1', 'E2'] });
+  expect(check(b, raw).artifact).not.toBeNull();
+  const sentinel = 'CANARY-自由文本-<script>';
+  demand.assumptions = [];
+  payer.support = ['E1', 'E1'];
+  payer.opposition = ['E2'];
+  demand.judgment = sentinel + ' https://example.org/ 9999元';
+  raw.risk_signals = [{ kind: 'other', note: sentinel, evidence_id: 'CANARY-bad-ref' }];
+  const failed = check(b, raw);
+  expect(failed.artifact).toBeNull();
+  const details = failed.checks.flatMap((c) => c.detail.split('\n'));
+  expect(details).toEqual(
+    expect.arrayContaining([
+      'questions[topic=demand]: inferred requires assumptions',
+      'questions[topic=payer]: corroborated requires two distinct source domains',
+      'questions[topic=payer]: corroborated requires empty opposition',
+      'risk_signals[0].evidence_id: reference outside stage input',
+    ]),
+  );
+  expect(failed.checks.map((c) => c.name)).toEqual(['references', 'structure', 'numbers', 'links']);
+  expect(details.join(' ')).not.toMatch(/CANARY|script|example.org|9999/);
+  const invalidSchema = {
+    ...raw,
+    [sentinel]: sentinel,
+    questions: raw.questions.map(({ assumptions, ...q }) => q),
+  };
+  const schemaDetails = check(b, invalidSchema).checks[0]!.detail;
+  expect(schemaDetails).toContain('questions[topic=demand]: inferred requires assumptions');
+  expect(schemaDetails).not.toContain(sentinel);
+  const claims = Array.from({ length: 30 }, (_, i) => ({
+    ...host.claims[0],
+    local_id: 'C' + (i + 1),
+    status: 'corroborated',
+  }));
+  const limited = check({ role: 'host' }, { ...host, claims }).checks.flatMap((c) =>
+    c.detail.split('\n'),
+  );
+  expect(limited).toHaveLength(20);
+  expect(limited).toContain('claims[C7]: corroborated requires two distinct source domains');
+});
+it('reads earlier settled reviewer questions without modifying the event or accepting them as new output', () => {
+  const old = { ...reviewer, questions: reviewer.questions.map(({ assumptions, ...q }) => q) };
+  const event = {
+    attempt_id: 'old',
+    outcome: 'completed',
+    tick: 1,
+    content_hash: null,
+    artifact: { role: 'reviewer', output: old },
+  };
+  const read = readSettlement(2, event);
+  expect(read.artifact).toMatchObject({ output: { questions: reviewer.questions } });
+  expect(event.artifact.output.questions[0]).not.toHaveProperty('assumptions');
+  expect(check({ role: 'reviewer' }, old).artifact).toBeNull();
 });

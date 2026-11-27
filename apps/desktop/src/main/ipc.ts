@@ -97,6 +97,7 @@ export function registerIpc(
   );
   handle(C.getRun, run, runSchema.nullable(), (_, id) => api.getRun(id));
   handle(C.createRun, z.tuple([runConfigSchema]), runSchema, (_, config) => api.createRun(config));
+  handle(C.retryStage, run, runSchema, (_, id) => api.retryStage(id));
   handle(C.cancelRun, run, runSchema, (_, id) => api.cancelRun(id));
   handle(
     C.listManualTasks,

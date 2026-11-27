@@ -4,7 +4,7 @@ import { NUMBER_KIND } from '../labels';
 import { Chip, Empty } from '../ui';
 import type { TabId } from '../OpportunityView';
 
-type NumberRecord = NonNullable<Run['research']>['card']['numbers'][number];
+type NumberRecord = NonNullable<NonNullable<Run['research']>['card']>['numbers'][number];
 
 const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
 

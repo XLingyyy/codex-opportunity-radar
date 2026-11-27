@@ -168,11 +168,23 @@ export function project(view: Projection, event: Envelope): Projection {
       view.results.set(item.run_id, {});
       break;
     }
+    case 'StageRetryRequested': {
+      const { stage_id } = eventPayloads.StageRetryRequested.parse(event.payload);
+      const item = run();
+      item.state = stage_id;
+      item.stages[stage_id] = 'running';
+      if (stage_id === 'surfing') item.surf_result = null;
+      item.research = projectResearch(item, mustGet(view.results, event.stream_id));
+      updateOpportunity(view, item, event.recorded_at);
+      break;
+    }
     case 'StageChanged': {
       const change = eventPayloads.StageChanged.parse(event.payload);
       const item = run();
       item.state = change.state;
       item.stages[change.stage_id] = change.status;
+      if (change.stage_id === 'blind-review' && item.research && !item.research.review)
+        item.research.review_status = change.status === 'failed' ? 'failed' : 'pending';
       if (change.surf_result) item.surf_result = change.surf_result;
       updateOpportunity(view, item, event.recorded_at);
       break;

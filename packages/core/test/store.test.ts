@@ -122,7 +122,7 @@ it('rebuilds the seven-screen fixture from persisted events against independent 
     assessments.filter((a) => a.capture_status === 'login_required').length,
     assessments.filter((a) => a.quote_match_status === 'quote_mismatch').length,
   ]).toEqual(expected.verification);
-  expect(run.research?.card.numbers.map((n) => n.kind)).toEqual(expected.metrics);
+  expect(run.research?.card?.numbers.map((n) => n.kind)).toEqual(expected.metrics);
   expect([...view.tasks.values()].map((t) => t.status)).toEqual(expected.tasks);
   expect(view.materials.size).toBe(1);
   expect(() =>

@@ -19,7 +19,7 @@ import {
 } from '@radar/contracts';
 import { WorkspaceWriter } from './writer.js';
 import {
-  activeTime,
+  budgetActiveTime,
   applyEvents,
   emptySchedule,
   type ScheduledRun,
@@ -58,7 +58,8 @@ export const workOrderUntrustedFields = Object.freeze([
   'gaps',
 ]);
 export interface WorkOrder extends AttemptPlan {
-  subject?: { topic: string } | { opportunity_id: string };
+  previous_validation?: { attempt_id: string; failures: string[] };
+  subject?: { topic: string | null } | { opportunity_id: string };
   untrusted_fields: string[];
   mode: 'deep_dive' | 'discovery';
   limits: { active_ms: number; run_ms: number; max_rounds: number };
@@ -135,6 +136,25 @@ function waitingRetry(attempt: Attempt) {
     ['stopped', 'limited', 'interrupted', 'aborted', 'invalid'].includes(attempt.end.outcome)
   );
 }
+function sameJob(previous: Attempt, binding: Binding, round: number) {
+  return (
+    previous.binding.worker_id === binding.worker_id &&
+    previous.binding.stage_id === binding.stage_id &&
+    previous.binding.variant === binding.variant &&
+    previous.round === round
+  );
+}
+function exhausted(current: ScheduledRun, attempt: Attempt) {
+  const from = current.retries[attempt.binding.stage_id]?.from ?? 0;
+  return (
+    attempt.end?.outcome === 'failed' &&
+    !!attempt.failures?.length &&
+    current.attempts
+      .slice(from)
+      .some((a) => sameJob(a, attempt.binding, attempt.round) && a.end?.outcome === 'invalid')
+  );
+}
+export class StageRetryError extends Error {}
 export class Scheduler {
   private readonly views = new Map<WorkspaceWriter, View>();
   private readonly limit: number;
@@ -226,6 +246,32 @@ export class Scheduler {
       if (this.view(writer).limited) emit(writer, 'workspace', 'QueueResumed', {});
     this.tick();
   }
+  retryStage(workspace: string, runId: string) {
+    const writer = this.writer(workspace);
+    const current = mustGet(this.view(writer).runs, runId);
+    const stage = (Object.keys(roles) as WorkStage[]).find(
+      (s) => current.run.stages[s] === 'failed',
+    );
+    if (current.run.state !== 'failed' || !stage) throw new StageRetryError('没有可重试的失败阶段');
+    const from = current.retries[stage]?.from ?? 0;
+    const latest = new Map(
+      current.attempts
+        .slice(from)
+        .filter((a) => a.binding.stage_id === stage)
+        .map((a) => [a.binding.worker_id, a]),
+    );
+    if (![...latest.values()].some((a) => exhausted(current, a)))
+      throw new StageRetryError('该阶段并非因校验重试次数用尽而失败');
+    if ((current.retries[stage]?.count ?? 0) >= 3)
+      throw new StageRetryError('该阶段已重试多次，请检查失败原因');
+    emit(writer, runId, 'StageRetryRequested', {
+      stage_id: stage,
+      reason: 'user',
+      tick: this.now(),
+    });
+    this.tick();
+    return this.inspect(workspace, runId).run;
+  }
   cancel(workspace: string, runId: string) {
     const current = this.inspect(workspace, runId);
     if (!terminal.has(current.run.state)) this.cancelRun(this.writer(workspace), current, 'manual');
@@ -279,14 +325,9 @@ export class Scheduler {
       });
       artifact = validated.artifact;
       if (!artifact) {
-        const retried = current.attempts.some(
-          (p) =>
-            p.binding.worker_id === b.worker_id &&
-            p.binding.stage_id === b.stage_id &&
-            p.binding.variant === b.variant &&
-            p.round === attempt.round &&
-            p.end?.outcome === 'invalid',
-        );
+        const retried = current.attempts
+          .slice(current.retries[b.stage_id]?.from ?? 0)
+          .some((p) => sameJob(p, b, attempt.round) && p.end?.outcome === 'invalid');
         this.finish(writer, attempt, retried ? 'failed' : 'invalid');
         this.tick();
         throw new Error(validated.checks[0]!.detail);
@@ -391,9 +432,9 @@ export class Scheduler {
     const { run, plan, attempts } = current;
     const now = this.now();
     const expired =
-      now < plan.tick ||
-      now - plan.tick >= plan.deadline_ms ||
-      activeTime(attempts, now) >= plan.active_ms;
+      now < current.budgetTick ||
+      now >= current.deadline ||
+      budgetActiveTime(current, now) >= current.activeBudget;
     if (expired && !terminal.has(run.state)) {
       this.cancelRun(writer, current, 'budget');
       return true;
@@ -485,6 +526,16 @@ export class Scheduler {
                 attempt.binding.worker_id === worker.worker_id,
             )
             .at(-1);
+          const retry = current.retries.surfing;
+          if (
+            retry &&
+            previous?.end?.outcome === 'failed' &&
+            previous.failures?.length &&
+            current.attempts.indexOf(previous) < retry.from
+          ) {
+            if (schedule('surfing', worker.worker_id, round)) return true;
+            continue;
+          }
           if (
             previous?.end &&
             ['failed', 'blocked', 'policy_violation'].includes(previous.end.outcome)
@@ -535,7 +586,7 @@ export class Scheduler {
       change(writer, current, 'roundtable', 'running', 'roundtable');
       return true;
     }
-    if (run.state === 'roundtable') {
+    if (run.state === 'roundtable' || run.state === 'blind-review') {
       if (run.stages['blind-review'] === 'pending') {
         change(writer, current, 'blind-review', 'running', 'roundtable');
         return true;
@@ -579,7 +630,14 @@ export class Scheduler {
     const previous = current.attempts
       .filter((attempt) => attempt.binding.stage_id === stage)
       .at(-1);
-    if (!previous || waitingRetry(previous))
+    const retry = current.retries[stage];
+    if (
+      !previous ||
+      waitingRetry(previous) ||
+      (retry &&
+        previous.end?.outcome === 'failed' &&
+        current.attempts.indexOf(previous) < retry.from)
+    )
       return schedule(
         stage,
         previous?.binding.worker_id ??
@@ -687,12 +745,21 @@ export class Scheduler {
         : [],
     );
     const limits = {
-      active_ms: Math.max(0, current.plan.active_ms - activeTime(current.attempts, plan.tick)),
-      run_ms: Math.max(0, current.plan.deadline_ms - (plan.tick - current.plan.tick)),
+      active_ms: Math.max(0, current.activeBudget - budgetActiveTime(current, plan.tick)),
+      run_ms: Math.max(0, current.deadline - plan.tick),
       max_rounds: current.run.config.max_rounds,
     };
+    const previous = current.attempts
+      .filter((a) => sameJob(a, binding, round) && a.failures?.length)
+      .at(-1);
     const order: Omit<WorkOrder, 'token'> = {
       limits,
+      ...(previous && {
+        previous_validation: {
+          attempt_id: previous.binding.attempt_id,
+          failures: previous.failures!,
+        },
+      }),
       mode: current.run.config.mode,
       untrusted_fields: [...workOrderUntrustedFields],
       ...(role === 'surfer' && {
@@ -729,7 +796,7 @@ export class Scheduler {
       ...plan,
       subject:
         current.run.config.mode === 'discovery'
-          ? { topic: current.run.config.topic }
+          ? { topic: current.run.config.topic || null }
           : { opportunity_id: current.run.config.opportunity_id },
       binding,
       evidence,

@@ -15,6 +15,7 @@ import {
   eventSchema,
   scheduleEvents,
   researchSchema,
+  reviewerOutputSchema,
   type Tool,
   type Envelope,
   type RunConfig,
@@ -102,10 +103,10 @@ function drain() {
     finish(jobs()[0]!);
   }
 }
-function restart() {
+function restart(path = dir) {
   scheduler.close();
   writer.close();
-  writer = WorkspaceWriter.open(dir);
+  writer = WorkspaceWriter.open(path);
   scheduler = open();
 }
 const events = (name: string) => writer.readFrom(1).filter((event) => event.event_type === name);
@@ -171,7 +172,7 @@ it('stops after two stagnant rounds and passes the counted gaps into a fresh thr
   expect(current.rounds.map((round) => round.stagnant)).toEqual([1, 2]);
   expect(current.run.surf_result).toEqual({ outcome: 'exhausted', coverage_met: false });
   expect(current.run.stages['launch-research']).toBe('completed');
-  expect(current.run.research?.card.launch_plan).toBe('因证据不足未运行');
+  expect(current.run.research?.card?.launch_plan).toBe('因证据不足未运行');
   expect(current.attempts.some((a) => a.binding.variant === 'd2')).toBe(false);
 });
 it('stops at three rounds despite growth and preserves distinct non-tracking query parameters', () => {
@@ -514,7 +515,7 @@ it('enforces all six role/tool rows and scoped evidence throughout the injection
   expect(state.run.coverage.sources).toBe(3);
   expect(state.run.evidence).toHaveLength(6);
   expect(state.run.evidence[0]?.assessment.capture_status).toBe('pending');
-  expect(researchSchema.parse(state.run.research).card.recommendable).toBe(false);
+  expect(researchSchema.parse(state.run.research).card?.recommendable).toBe(false);
   expect(events('OutputValidated')).toHaveLength(6);
   expect(events('AttemptSettled').every((e) => e.event_version === 2)).toBe(true);
 });
@@ -580,4 +581,166 @@ it('replays legacy settlements and researcher bindings without projecting legacy
   expect(state.runs.get(run)?.run.state).toBe('awaiting-decision');
   expect(state.runs.get(run)?.run.research).toBeNull();
   expect([...state.attempts.values()].every((a) => a.end?.artifact === null)).toBe(true);
+});
+
+function invalid(order: WorkOrder, output: unknown = {}) {
+  launcher.live.delete(order.binding.attempt_id);
+  expect(() => scheduler.settle('ws', order.binding.attempt_id, 'completed', output)).toThrow();
+  return scheduleEvents.OutputValidated.parse(events('OutputValidated').at(-1)!.payload);
+}
+it('recovers the first-run discovery timeline after two invalid blind reviews', () => {
+  const run = scheduler.start('ws', { ...config(), mode: 'discovery', topic: '随机', surfers: 2 });
+  const surfers = jobs();
+  const channels = ['forum', 'marketplace', 'official', 'community', 'publication'];
+  for (let i = 0; i < 49; i++)
+    writer.submit(surfers[i % 2]!.token, 'submit_evidence', {
+      ...proposal,
+      source_url: 'https://fixture.example/' + i,
+      idempotency_key: 'sample-' + i,
+      source_channel: channels[i % 5],
+      proposed_type: i < 12 ? 'explicit_paid_request' : i < 26 ? 'counterevidence' : 'pain_signal',
+    });
+  surfers.forEach((o) => finish(o));
+  expect(scheduler.inspect('ws', run).rounds[0]?.coverage).toEqual({
+    sources: 49,
+    channels: 5,
+    buyers: 12,
+    counterevidence: 14,
+  });
+  finish(jobs().find((o) => o.binding.role === 'host')!);
+  const inspect = () => scheduler.inspect('ws', run).run;
+  const claims = inspect().research!.claims;
+  expect(claims).toHaveLength(1);
+  expect(inspect().research).toMatchObject({ review_status: 'pending', review: null, card: null });
+  const first = jobs()[0]!;
+  const review = reviewerOutputSchema.parse(roleFixture(first));
+  const demand = review.questions.find((q) => q.topic === 'demand')!;
+  demand.status = 'inferred';
+  const v = invalid(first, review);
+  const second = jobs()[0]!;
+  expect(second.previous_validation).toEqual({
+    attempt_id: v.attempt_id,
+    failures: v.checks.flatMap((c) => c.detail.split('\n')),
+  });
+  expect(second.untrusted_fields).not.toContain('previous_validation');
+  invalid(second, review);
+  expect(inspect()).toMatchObject({
+    state: 'failed',
+    research: { claims, review_status: 'failed', review: null, card: null },
+  });
+  const history = writer.readFrom(1);
+  // Replay the pre-fix validation event shape and message in a separate fixture workspace.
+  const legacy = history.map((e) => {
+    if (e.event_type !== 'OutputValidated') return e;
+    const v = scheduleEvents.OutputValidated.parse(e.payload);
+    if (v.role !== 'reviewer') return e;
+    return {
+      ...e,
+      payload: {
+        ...v,
+        checks: [{ name: 'structure', passed: false, detail: 'Incomplete review judgments' }],
+      },
+    };
+  });
+  scheduler.close();
+  writer.close();
+  const path = mkdtempSync(join(dir, 'first-run-'));
+  writeFileSync(join(path, 'events.jsonl'), legacy.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  writer = WorkspaceWriter.open(path);
+  time += 24 * 60 * 60 * 1000;
+  scheduler = open();
+  expect(scheduler.retryStage('ws', run)).toMatchObject({
+    state: 'blind-review',
+    research: { claims, review_status: 'pending', review: null, card: null },
+  });
+  const retry = jobs()[0]!;
+  expect(retry).toMatchObject({
+    binding: { role: 'reviewer' },
+    artifacts: [],
+    input_artifacts: [],
+    evidence_snapshot_id: first.evidence_snapshot_id,
+    previous_validation: {
+      attempt_id: second.binding.attempt_id,
+      failures: ['Incomplete review judgments'],
+    },
+  });
+  expect(retry).not.toHaveProperty('claims');
+  expect(retry).not.toHaveProperty('review');
+  expect(() => scheduler.retryStage('ws', run)).toThrow();
+  demand.assumptions = ['买方条件可比'];
+  launcher.live.delete(retry.binding.attempt_id);
+  scheduler.settle('ws', retry.binding.attempt_id, 'completed', review);
+  expect(jobs()[0]?.review?.questions).toContainEqual(demand);
+  expect(inspect().research?.review?.comparison).toContainEqual(
+    expect.objectContaining({ topic: 'demand', reviewer_assumptions: demand.assumptions }),
+  );
+  const timeline = writer.readFrom(1);
+  const preReveal = timeline.slice(
+    0,
+    timeline.findIndex((e) => e.event_type === 'ReviewRevealed'),
+  );
+  expect(applyEvents(emptySchedule(), preReveal).runs.get(run)?.run.research).toMatchObject({
+    review_status: 'submitted',
+    review: { revealed: false, comparison: [] },
+    card: null,
+  });
+  drain();
+  const completed = inspect();
+  expect(completed.state).toBe('awaiting-decision');
+  expect(completed.research?.claims).toEqual(claims);
+  expect(events('EvidenceSnapshotFrozen')).toHaveLength(1);
+  expect(launcher.history.filter((o) => o.binding.role === 'host')).toHaveLength(1);
+  expect(writer.readFrom(1).slice(0, legacy.length)).toEqual(legacy);
+  restart(path);
+  expect(inspect()).toEqual(completed);
+});
+it('restores both attempts per user retry and enforces the per-stage limit across restart', () => {
+  const run = scheduler.start('ws', { ...config(), mode: 'discovery', topic: '  ' });
+  expect(jobs()[0]!.subject).toEqual({ topic: null });
+  expect(() => scheduler.retryStage('ws', run)).toThrow();
+  for (let i = 0; i <= 3; i++) {
+    invalid(jobs()[0]!);
+    invalid(jobs()[0]!);
+    expect(scheduler.inspect('ws', run).run.state).toBe('failed');
+    restart();
+    if (i < 3) scheduler.retryStage('ws', run);
+  }
+  expect(() => scheduler.retryStage('ws', run)).toThrow('该阶段已重试多次，请检查失败原因');
+  expect(events('StageRetryRequested')).toHaveLength(3);
+  expect(events('AttemptStarted')).toHaveLength(8);
+});
+it('rejects terminal failures without exhausted invalid attempts or a failed stage', () => {
+  const run = scheduler.start('ws', config());
+  finish(jobs()[0]!, 'failed');
+  expect(() => scheduler.retryStage('ws', run)).toThrow();
+  writer.append({
+    stream_id: run,
+    event_type: 'StageChanged',
+    payload: { stage_id: 'surfing', status: 'completed', state: 'failed' },
+    idempotency_key: 'no-failed-stage',
+  });
+  expect(() => scheduler.retryStage('ws', run)).toThrow();
+  expect(events('StageRetryRequested')).toHaveLength(0);
+});
+
+it('restarts only D2 when reopening after a durable launch-stage retry request', () => {
+  const run = scheduler.start('ws', config());
+  submit(jobs()[0]!);
+  while (jobs()[0]?.binding.variant !== 'd2') finish(jobs()[0]!);
+  const d2 = jobs()[0]!;
+  invalid(d2);
+  invalid(jobs()[0]!);
+  scheduler.stopStartingAttempts();
+  scheduler.retryStage('ws', run);
+  expect(jobs()).toHaveLength(0);
+  restart();
+  expect(jobs()).toHaveLength(1);
+  expect(jobs()[0]).toMatchObject({
+    binding: { variant: 'd2' },
+    input_artifacts: d2.input_artifacts,
+  });
+  invalid(jobs()[0]!);
+  finish(jobs()[0]!);
+  expect(scheduler.inspect('ws', run).run.state).toBe('awaiting-decision');
+  expect(launcher.history.filter((o) => o.binding.variant === 'd1')).toHaveLength(1);
 });

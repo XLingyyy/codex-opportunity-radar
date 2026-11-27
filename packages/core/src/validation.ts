@@ -1,5 +1,8 @@
 import {
   roleArtifactSchema,
+  roleKey,
+  roleSchemas,
+  reviewTopics,
   editorMetrics,
   formulas,
   type Binding,
@@ -12,7 +15,7 @@ import {
 } from '@radar/contracts';
 import { questions, registeredClaims, walkObjects, type Results } from './role-data.js';
 import { numericMentions } from './numeric-text.js';
-import { inputUnit, computeMetrics } from './metrics.js';
+import { inputUnit, computeFormula } from './metrics.js';
 
 export interface ValidationInput {
   binding: Pick<Binding, 'role' | 'variant'>;
@@ -26,16 +29,14 @@ export interface ValidationInput {
   rules: Rules;
   mode: 'deep_dive' | 'discovery';
 }
-function ensure(ok: unknown, message: string): asserts ok {
-  if (!ok) throw new Error(message);
-}
-function references(a: Artifact, c: ValidationInput) {
+type Check = (ok: unknown, path: string, rule: string) => void;
+function references(a: Artifact, c: ValidationInput, check: Check) {
   const evidence = new Set(c.evidence.map((e) => e.evidence_id)),
     claims = new Set(registeredClaims(c.results.host).map((x) => x.claim_id));
   const local = new Set(a.role === 'host' ? a.output.claims.map((x) => x.local_id) : []);
   const assumptions = new Set(c.rules.cost_assumptions.map((x) => x.assumption_id)),
     qs = new Set(questions(c.results.card).map((x) => x.question_id));
-  walkObjects(a.output, (o) => {
+  walkObjects(a.output, (o, path) => {
     for (const [key, v] of Object.entries(o)) {
       const ids = Array.isArray(v) ? v : [v];
       let permitted: Set<string> | undefined;
@@ -51,43 +52,53 @@ function references(a: Artifact, c: ValidationInput) {
       if (['a', 'b', 'claim'].includes(key)) permitted = local;
       if (key === 'assumption_id') permitted = assumptions;
       if (key === 'question_id') permitted = qs;
+      const field = path ? path + '.' + key : key;
       if (key === 'ref') {
-        if (o.source === 'user_param') throw new Error('Unknown user parameter');
+        check(o.source !== 'user_param', field, 'unknown user parameter');
         if (o.source === 'evidence') permitted = evidence;
         if (o.source === 'cost_assumption') permitted = assumptions;
       }
       if (permitted)
-        for (const id of ids)
-          if (id !== null) ensure(permitted.has(id), 'Reference outside stage input');
+        ids.forEach((id, i) =>
+          check(
+            id === null || permitted.has(id),
+            Array.isArray(v) ? field + '[' + i + ']' : field,
+            'reference outside stage input',
+          ),
+        );
     }
   });
 }
 function claimStatus(
   c: HostOutput['claims'][number] | ReviewerOutput['questions'][number],
   input: ValidationInput,
+  check: Check,
   resolved = false,
 ) {
+  const path = 'local_id' in c ? 'claims[' + c.local_id + ']' : 'questions[topic=' + c.topic + ']';
   switch (c.status) {
     case 'source_statement_checked':
-      return c.support.length > 0;
+      return check(c.support.length, path, 'source_statement_checked requires support');
     case 'inferred':
-      return 'assumptions' in c && c.assumptions.length > 0;
+      return check(c.assumptions.length, path, 'inferred requires assumptions');
     case 'unknown':
-      return c.gaps.length > 0;
+      return check(c.gaps.length, path, 'unknown requires gaps');
     case 'disputed':
-      return c.support.length > 0 && c.opposition.length > 0;
-    case 'corroborated':
-      return (
-        new Set(
-          c.support.map((id) =>
-            new URL(input.evidence.find((e) => e.evidence_id === id)!.source_url).hostname.replace(
-              /\.$/,
-              '',
-            ),
-          ),
-        ).size >= 2 &&
-        (!c.opposition.length || resolved)
+      check(c.support.length, path, 'disputed requires support');
+      return check(c.opposition.length, path, 'disputed requires opposition');
+    case 'corroborated': {
+      const domains = input.evidence
+        .filter((e) => c.support.includes(e.evidence_id))
+        .map((e) => new URL(e.source_url).hostname.replace(/\.$/, ''));
+      check(new Set(domains).size >= 2, path, 'corroborated requires two distinct source domains');
+      check(
+        !c.opposition.length || resolved,
+        path,
+        'local_id' in c
+          ? 'corroborated requires resolved opposition'
+          : 'corroborated requires empty opposition',
       );
+    }
   }
 }
 type Candidate = LaunchEconomicsD2['inputs'][number]['candidates'][number];
@@ -125,216 +136,279 @@ function evidenceNumber(candidate: Candidate, text: string) {
   }
   return false;
 }
-function checkEconomics(d: LaunchEconomicsD2, c: ValidationInput) {
+function checkEconomics(d: LaunchEconomicsD2, c: ValidationInput, check: Check) {
   const seen = new Set<string>();
-  for (const row of d.inputs) {
+  for (const [i, row] of d.inputs.entries()) {
+    const path = 'inputs[' + i + ']';
     const key = row.formula_id + '/' + row.input;
-    ensure(
-      !seen.has(key) && (formulas[row.formula_id] as readonly string[]).includes(row.input),
-      'Invalid or duplicate formula input',
+    check(!seen.has(key), path, 'duplicate formula input');
+    check(
+      (formulas[row.formula_id] as readonly string[]).includes(row.input),
+      path,
+      'unknown formula input',
     );
     seen.add(key);
-    for (const v of row.candidates) {
-      ensure(v.unit === inputUnit(row.input), 'Input unit mismatch');
+    for (const [j, v] of row.candidates.entries()) {
+      const candidate = path + '.candidates[' + j + ']';
+      check(v.unit === inputUnit(row.input), candidate + '.unit', 'input unit mismatch');
       if (v.source === 'missing') {
-        ensure(
+        check(
           v.ref === null && v.value === null && v.conversion === null,
-          'Invalid missing input',
+          candidate,
+          'invalid missing input',
         );
         continue;
       }
-      ensure(
+      check(
         v.ref &&
           v.value !== null &&
           Number.isSafeInteger(v.value) &&
           (row.input === 'net_contribution_v1' || v.value >= 0),
-        'Invalid numeric candidate',
+        candidate,
+        'invalid numeric candidate',
       );
-      if (v.source === 'evidence')
-        ensure(
-          evidenceNumber(v, c.evidence.find((e) => e.evidence_id === v.ref)!.excerpt),
-          'Value or conversion absent from excerpt',
-        );
+      if (v.source === 'evidence') {
+        const cited = c.evidence.find((e) => e.evidence_id === v.ref);
+        if (cited && Number.isSafeInteger(v.value))
+          check(
+            evidenceNumber(v, cited.excerpt),
+            candidate,
+            'value or conversion absent from excerpt',
+          );
+      }
       if (v.source === 'cost_assumption') {
         const assumption = c.rules.cost_assumptions.find((x) => x.assumption_id === v.ref);
-        ensure(
+        check(
           assumption &&
             assumption.value === v.value &&
             !v.conversion &&
             (v.unit === assumption.unit ||
               (row.input === 'reference_hourly_labor' && assumption.unit === 'fen_per_hour')),
-          'Invalid pinned cost assumption',
+          candidate,
+          'invalid pinned cost assumption',
         );
       }
     }
-  }
-  ensure(
-    seen.size === Object.values(formulas).reduce((n, f) => n + f.length, 0),
-    'Missing formula input row',
-  );
-  // A fully sourced scenario can still have a nonpositive denominator.
-  // Check that every computed record fits the durable contract before registration.
-  computeMetrics(d);
-  if (d.status === 'completed')
-    ensure(
-      d.inputs.every((row) => row.candidates.every((v) => v.source !== 'missing')),
-      'Incomplete economics',
+    check(
+      d.status !== 'completed' || row.candidates.every((v) => v.source !== 'missing'),
+      path,
+      'completed economics requires all inputs',
     );
+  }
+  for (const id of Object.keys(formulas) as (keyof typeof formulas)[]) {
+    for (const input of formulas[id])
+      check(
+        seen.has(id + '/' + input),
+        'inputs[' + id + '/' + input + ']',
+        'missing formula input row',
+      );
+    try {
+      computeFormula(id, d.inputs);
+    } catch {
+      check(false, 'inputs[' + id + ']', 'computed record exceeds contract');
+    }
+  }
 }
-function structure(a: Artifact, c: ValidationInput) {
+function structure(a: Artifact, c: ValidationInput, check: Check) {
   switch (a.role) {
     case 'surfer':
       return;
     case 'host': {
       const h = a.output;
-      ensure(
-        new Set(h.claims.map((x) => x.local_id)).size === h.claims.length &&
-          h.conflicts.every((x) => x.a !== x.b),
-        'Invalid local claims',
-      );
-      ensure(c.mode === 'discovery' || !h.candidates.length, 'Candidates outside discovery');
+      const seen = new Set<string>();
       for (const claim of h.claims) {
+        check(!seen.has(claim.local_id), 'claims[' + claim.local_id + ']', 'duplicate local ID');
+        seen.add(claim.local_id);
         const conflicts = h.conflicts.filter(
           (x) => x.a === claim.local_id || x.b === claim.local_id,
         );
-        ensure(
-          claimStatus(
-            claim,
-            c,
-            conflicts.length > 0 && conflicts.every((x) => x.resolution === 'resolved'),
-          ),
-          'Claim status lacks required basis',
+        claimStatus(
+          claim,
+          c,
+          check,
+          conflicts.length > 0 && conflicts.every((x) => x.resolution === 'resolved'),
         );
       }
+      h.conflicts.forEach((x, i) =>
+        check(x.a !== x.b, 'conflicts[' + i + ']', 'conflict requires different claims'),
+      );
+      check(
+        c.mode === 'discovery' || !h.candidates.length,
+        'candidates',
+        'requires discovery mode',
+      );
       return;
     }
     case 'reviewer': {
       const r = a.output;
-      ensure(
+      check(
         r.evidence_level.level <= c.rules.max_ai_evidence_level,
-        'Level exceeds pinned AI cap',
+        'evidence_level.level',
+        'exceeds pinned AI cap',
       );
-      ensure(
-        new Set(r.questions.map((q) => q.topic)).size === 8 &&
-          r.questions.every((q) => claimStatus(q, c)),
-        'Incomplete review judgments',
-      );
-      ensure(
-        r.evidence_level.level === 'E0' || r.evidence_level.basis.length,
-        'Missing level basis',
-      );
-      ensure(
-        Object.values(r.veto).every((v) => v.result !== 'pass' || v.basis.length),
-        'Missing veto pass basis',
-      );
-      ensure(
-        new Set(r.cost_assumption_checks.map((s) => s.assumption_id)).size ===
-          c.rules.cost_assumptions.length &&
-          r.cost_assumption_checks.length === c.rules.cost_assumptions.length,
-        'Incomplete cost checks',
-      );
-      if (r.verdict === 'supports_action')
-        ensure(
-          r.evidence_level.level >= 'E2' &&
-            Object.values(r.veto).every((v) => v.result === 'pass') &&
-            r.questions.every((q) => !['unknown', 'disputed'].includes(q.status)),
-          'Unsupported action verdict',
+      for (const topic of reviewTopics.options)
+        check(
+          r.questions.filter((q) => q.topic === topic).length === 1,
+          'questions[topic=' + topic + ']',
+          'topic must appear exactly once',
         );
+      for (const q of r.questions) claimStatus(q, c, check);
+      check(
+        r.evidence_level.level === 'E0' || r.evidence_level.basis.length,
+        'evidence_level.basis',
+        'level requires basis',
+      );
+      for (const [k, v] of Object.entries(r.veto))
+        check(v.result !== 'pass' || v.basis.length, 'veto.' + k, 'pass requires basis');
+      for (const [i, cost] of c.rules.cost_assumptions.entries())
+        check(
+          r.cost_assumption_checks.filter((x) => x.assumption_id === cost.assumption_id).length ===
+            1,
+          'cost_assumption_checks',
+          'expected one check for pinned assumption at index ' + i,
+        );
+      check(
+        r.cost_assumption_checks.length === c.rules.cost_assumptions.length,
+        'cost_assumption_checks',
+        'count must match pinned assumptions',
+      );
+      if (r.verdict === 'supports_action') {
+        check(r.evidence_level.level >= 'E2', 'verdict', 'supports_action requires E2 or higher');
+        for (const [k, v] of Object.entries(r.veto))
+          check(v.result === 'pass', 'veto.' + k, 'supports_action requires pass');
+        for (const q of r.questions)
+          check(
+            !['unknown', 'disputed'].includes(q.status),
+            'questions[topic=' + q.topic + ']',
+            'supports_action excludes unknown and disputed',
+          );
+      }
       return;
     }
     case 'editor': {
       const card = a.output,
         r = c.results.review?.output;
-      ensure(r && c.results.revealed, 'Review unavailable');
-      ensure(
+      check(r && c.results.revealed, 'review', 'revealed review required');
+      check(
         card.evidence_level.level <= c.rules.max_ai_evidence_level,
-        'Level exceeds pinned AI cap',
+        'evidence_level.level',
+        'exceeds pinned AI cap',
       );
-      for (const [key, v] of Object.entries(card.dimensions))
-        ensure(
+      for (const [key, v] of Object.entries(card.dimensions)) {
+        check(v.tier === null || v.basis.length, 'dimensions.' + key, 'tier requires basis');
+        check(
           v.tier === null ||
-            (v.basis.length &&
-              c.rules.dimensions[key as keyof typeof card.dimensions].tiers.some(
-                (t) => t.tier === v.tier,
-              )),
-          'Invalid dimension tier or basis',
+            c.rules.dimensions[key as keyof typeof card.dimensions].tiers.some(
+              (t) => t.tier === v.tier,
+            ),
+          'dimensions.' + key,
+          'tier outside pinned rules',
         );
-      for (const k of Object.keys(r.veto) as (keyof typeof r.veto)[])
-        ensure(
-          (r.veto[k].result !== 'fail' || card.veto[k].result === 'fail') &&
-            (card.veto[k].result !== 'pass' || card.veto[k].basis.length),
-          'Editor weakened a veto',
+      }
+      for (const k of Object.keys(card.veto) as (keyof typeof card.veto)[]) {
+        check(
+          r?.veto[k].result !== 'fail' || card.veto[k].result === 'fail',
+          'veto.' + k,
+          'cannot weaken reviewer veto',
         );
-      if (card.evidence_level.level > r.evidence_level.level) {
+        check(
+          card.veto[k].result !== 'pass' || card.veto[k].basis.length,
+          'veto.' + k,
+          'pass requires basis',
+        );
+      }
+      if (r && card.evidence_level.level > r.evidence_level.level) {
         const used = new Set<string>();
         walkObjects(r, (o) => {
           for (const key of ['support', 'opposition', 'basis', 'evidence_id'])
             for (const id of [o[key]].flat()) if (typeof id === 'string') used.add(id);
         });
-        ensure(
-          card.dissent.length && card.evidence_level.basis.some((id) => !used.has(id)),
-          'Unsupported level increase',
+        check(card.dissent.length, 'dissent', 'level increase requires dissent');
+        check(
+          card.evidence_level.basis.some((id) => !used.has(id)),
+          'evidence_level.basis',
+          'level increase requires new evidence',
         );
       }
-      ensure(
+      check(
         card.evidence_level.level === 'E0' || card.evidence_level.basis.length,
-        'Missing card level basis',
+        'evidence_level.basis',
+        'level requires basis',
       );
-      ensure(
+      check(
         c.mode === 'discovery' || !card.other_candidates.length,
-        'Candidates outside discovery',
+        'other_candidates',
+        'requires discovery mode',
       );
-      for (const n of card.numbers)
-        ensure(
-          editorMetrics.includes(n.metric) &&
-            (n.metric !== 'paid_conversion_rate' || n.kind === 'unavailable') &&
-            (n.kind !== 'scenario' || Object.hasOwn(formulas, n.formula_id!)),
-          'Invalid card metric',
+      for (const [i, n] of card.numbers.entries()) {
+        const path = 'numbers[' + i + ']';
+        check(editorMetrics.includes(n.metric), path + '.metric', 'unknown card metric');
+        check(
+          n.metric !== 'paid_conversion_rate' || n.kind === 'unavailable',
+          path,
+          'paid conversion rate must be unavailable',
         );
+        check(
+          n.kind !== 'scenario' || Object.hasOwn(formulas, n.formula_id!),
+          path,
+          'scenario requires a known formula',
+        );
+      }
       return;
     }
     case 'researcher': {
-      if (a.variant === 'd2') return checkEconomics(a.output, c);
+      if (a.variant === 'd2') return checkEconomics(a.output, c, check);
       const d = a.output,
         qs = questions(c.results.card);
-      ensure(
-        qs.every(
-          (q) =>
-            d.answers.some((x) => x.question_id === q.question_id) ||
+      for (const q of qs)
+        check(
+          d.answers.some((x) => x.question_id === q.question_id) ||
             d.gaps.some((x) => x.startsWith(q.question_id + ':')),
+          'answers[' + q.question_id + ']',
+          'question requires answer or gap',
+        );
+      d.gaps.forEach((g, i) =>
+        check(
+          !/^Q-[^:：]+[:：]/.test(g) || qs.some((q) => g.startsWith(q.question_id + ':')),
+          'gaps[' + i + ']',
+          'unknown gap question',
         ),
-        'Missing research question',
       );
-      ensure(
-        d.gaps.every(
-          (g) => !/^Q-[^:：]+[:：]/.test(g) || qs.some((q) => g.startsWith(q.question_id + ':')),
+      d.acquisition_channels.forEach((x, i) =>
+        check(x.rank === i + 1, 'acquisition_channels[' + i + '].rank', 'ranks must be contiguous'),
+      );
+      d.platform_rules.forEach((x, i) =>
+        check(
+          x.status !== 'verified' || x.evidence_refs.length,
+          'platform_rules[' + i + ']',
+          'verified rule requires evidence',
         ),
-        'Unknown gap question',
       );
-      ensure(
-        d.acquisition_channels.every((x, i) => x.rank === i + 1),
-        'Non-contiguous channel ranks',
-      );
-      ensure(
-        d.platform_rules.every((x) => x.status !== 'verified' || x.evidence_refs.length),
-        'Unreferenced verified rule',
-      );
-      ensure(
-        d.workflow.every((x) =>
+      d.workflow.forEach((x, i) =>
+        check(
           ['payment', 'refund', 'dispute'].includes(x.kind)
             ? x.automation === 'manual'
             : !['publish', 'quote', 'message'].includes(x.kind) || x.automation !== 'auto',
+          'workflow[' + i + '].automation',
+          'unsafe automation for step kind',
         ),
-        'Unsafe automation',
       );
-      if (d.status === 'completed')
-        ensure(
-          d.workflow.length &&
-            d.acquisition_channels.length &&
-            d.acquisition_channels.every((x) => x.evidence_refs.length) &&
-            d.answers.every((x) => x.evidence_refs.length),
-          'Incomplete public research',
+      if (d.status === 'completed') {
+        check(d.workflow.length, 'workflow', 'completed research requires workflow');
+        check(
+          d.acquisition_channels.length,
+          'acquisition_channels',
+          'completed research requires channels',
         );
+        for (const key of ['acquisition_channels', 'answers'] as const)
+          d[key].forEach((x, i) =>
+            check(
+              x.evidence_refs.length,
+              key + '[' + i + ']',
+              'completed research requires evidence',
+            ),
+          );
+      }
     }
   }
 }
@@ -355,11 +429,11 @@ const identifiers = new Set([
   'formula_id',
   'ref',
 ]);
-function freeText(a: Artifact, c: ValidationInput, links: boolean) {
+function freeText(a: Artifact, c: ValidationInput, links: boolean, check: Check) {
   if (a.role === 'surfer' || (links && a.role === 'researcher' && a.variant === 'd1')) return;
-  const inspect = (value: unknown, owner: Record<string, unknown>) => {
+  const inspect = (value: unknown, owner: Record<string, unknown>, path: string) => {
     if (Array.isArray(value)) {
-      value.forEach((v) => inspect(v, owner));
+      value.forEach((v, i) => inspect(v, owner, path + '[' + i + ']'));
       return;
     }
     if (value && typeof value === 'object') {
@@ -372,16 +446,17 @@ function freeText(a: Artifact, c: ValidationInput, links: boolean) {
             child.every((id) => typeof id === 'string'))
         )
           continue;
-        inspect(child, value as Record<string, unknown>);
+        inspect(child, value as Record<string, unknown>, path ? path + '.' + key : key);
       }
       return;
     }
     if (typeof value !== 'string') return;
     if (links) {
-      ensure(
+      check(
         !/(?:[a-z][\w+.-]*:\/\/|\/\/[a-z0-9.-]+\.[a-z]{2,}|\bwww\.|\b(?:https?|file|mailto|data|javascript):)/i.test(
           value,
         ),
+        path,
         'URL outside permitted role',
       );
       return;
@@ -399,55 +474,86 @@ function freeText(a: Artifact, c: ValidationInput, links: boolean) {
         (owner.unit === 'fen' && m.kind === 'money') || (owner.unit === '%' && m.kind === 'percent')
           ? [owner.value, owner.estimate, ...(Array.isArray(owner.interval) ? owner.interval : [])]
           : [];
-      ensure(
+      check(
         !m.unmatchable &&
           (cited || values.some((v) => typeof v === 'number' && Math.abs(v - m.value) < 1e-8)),
-        'Unsubstantiated numeric text',
+        path,
+        'unsubstantiated numeric text',
       );
     }
   };
-  inspect(a.output, {});
+  inspect(a.output, {}, '');
 }
 export function validateOutput(raw: unknown, c: ValidationInput) {
   const checks: { name: string; passed: boolean; detail: string }[] = [];
-  let artifact: Artifact | undefined;
-  const steps: [string, () => void][] = [
-    [
-      'schema',
-      () => {
-        const parsed = roleArtifactSchema.safeParse({
-          role: c.binding.role,
-          ...(c.binding.variant && { variant: c.binding.variant }),
-          output: raw,
-        });
-        ensure(parsed.success, 'Output schema mismatch');
-        artifact = parsed.data;
-      },
-    ],
-    ['references', () => references(artifact!, c)],
-    ['structure', () => structure(artifact!, c)],
-    ['numbers', () => freeText(artifact!, c, false)],
-    ['links', () => freeText(artifact!, c, true)],
-  ];
-  for (const [name, step] of steps) {
-    try {
-      step();
-      checks.push({ name, passed: true, detail: '通过' });
-    } catch (error) {
-      return {
-        artifact: null,
-        checks: [
-          {
-            name,
-            passed: false,
-            detail:
-              error instanceof Error && error.name !== 'ZodError'
-                ? error.message
-                : 'Invalid structured value',
-          },
-        ],
-      };
-    }
+  let remaining = 20;
+  function step(name: string, run: (check: Check) => void) {
+    const failures = new Set<string>();
+    run((ok, path, rule) => {
+      if (ok || !remaining) return;
+      const detail = path + ': ' + rule;
+      if (!failures.has(detail)) {
+        failures.add(detail);
+        remaining--;
+      }
+    });
+    checks.push({
+      name,
+      passed: !failures.size,
+      detail: failures.size ? [...failures].join('\n') : '通过',
+    });
   }
-  return { artifact: artifact!, checks };
+  const parsed = roleArtifactSchema.safeParse({
+    role: c.binding.role,
+    ...(c.binding.variant && { variant: c.binding.variant }),
+    output: raw,
+  });
+  if (!parsed.success) {
+    // Only the selected strict schema contributes field paths. Never forward Zod's messages,
+    // unknown-key lists, rejected values or exception text to the event or next work order.
+    const result = roleSchemas[roleKey(c.binding)].safeParse(raw);
+    step('schema', (check) => {
+      if (!result.success)
+        for (const issue of result.error.issues) {
+          const path = issue.path.reduce<string>(
+            (s, k) => (typeof k === 'number' ? s + '[' + k + ']' : s + (s ? '.' : '') + String(k)),
+            '',
+          );
+          if (
+            issue.path[0] === 'questions' &&
+            typeof issue.path[1] === 'number' &&
+            issue.path[2] === 'assumptions' &&
+            raw &&
+            typeof raw === 'object' &&
+            'questions' in raw &&
+            Array.isArray(raw.questions)
+          ) {
+            const q = raw.questions[issue.path[1]];
+            const topic = reviewTopics.safeParse(q?.topic);
+            if (topic.success && q.status === 'inferred' && q.assumptions === undefined) {
+              check(false, 'questions[topic=' + topic.data + ']', 'inferred requires assumptions');
+              continue;
+            }
+          }
+          const rule =
+            issue.code === 'invalid_type'
+              ? 'expected ' + issue.expected
+              : issue.code === 'too_small'
+                ? 'minimum ' + issue.minimum
+                : issue.code === 'too_big'
+                  ? 'maximum ' + issue.maximum
+                  : issue.code;
+          check(false, path || 'output', 'schema ' + rule);
+        }
+    });
+    return { artifact: null, checks };
+  }
+  const artifact = parsed.data;
+  step('schema', () => {});
+  step('references', (check) => references(artifact, c, check));
+  step('structure', (check) => structure(artifact, c, check));
+  step('numbers', (check) => freeText(artifact, c, false, check));
+  step('links', (check) => freeText(artifact, c, true, check));
+  const failures = checks.filter((item) => !item.passed);
+  return failures.length ? { artifact: null, checks: failures } : { artifact, checks };
 }

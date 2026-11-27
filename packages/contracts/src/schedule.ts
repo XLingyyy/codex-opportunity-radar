@@ -14,7 +14,7 @@ import {
 } from './domain.js';
 import { runSchema } from './api.js';
 
-import { roleArtifactSchema } from './roles/index.js';
+import { reviewerOutputSchema, roleArtifactSchema } from './roles/index.js';
 import { rulesSchema } from './roles/rules.js';
 const pinned = z.strictObject({ rules_version: id, rules: rulesSchema });
 const tick = count;
@@ -98,6 +98,11 @@ export const scheduleEvents = {
     evidence_ids: z.array(id),
     absent_workers: z.array(id),
   }),
+  StageRetryRequested: z.strictObject({
+    stage_id: z.enum(['surfing', 'roundtable', 'blind-review', 'digesting', 'launch-research']),
+    reason: z.literal('user'),
+    tick,
+  }),
   ReviewRevealed: z.strictObject({ evidence_snapshot_id: id, host_result: id, review_result: id }),
   RunSuspended: z.strictObject({ previous: runState, reason: label }),
   RunContinued: z.strictObject({ state: runState }),
@@ -108,9 +113,29 @@ export type Artifact = z.infer<typeof roleArtifactSchema>;
 const legacySettled = scheduleEvents.AttemptSettled.extend({
   artifact: legacyArtifactSchema.nullable(),
 });
+const historicalQuestion = reviewerOutputSchema.shape.questions.element;
+const historicalReviewSettlement = scheduleEvents.AttemptSettled.extend({
+  artifact: z.strictObject({
+    role: z.literal('reviewer'),
+    output: reviewerOutputSchema.extend({
+      questions: z
+        .array(
+          historicalQuestion.extend({
+            assumptions: historicalQuestion.shape.assumptions.default([]),
+          }),
+        )
+        .length(8),
+    }),
+  }),
+});
 export function readSettlement(version: number, body: unknown) {
   if (version === 1) return { ...legacySettled.parse(body), artifact: null };
-  if (version === 2) return scheduleEvents.AttemptSettled.parse(body);
+  if (version === 2) {
+    const result = scheduleEvents.AttemptSettled.safeParse(body);
+    if (result.success) return result.data;
+    // Old completed reviews predate the required assumptions field.
+    return historicalReviewSettlement.parse(body);
+  }
   throw new Error('Unsupported settlement version');
 }
 export type AttemptOutcome = z.infer<typeof attemptOutcome>;

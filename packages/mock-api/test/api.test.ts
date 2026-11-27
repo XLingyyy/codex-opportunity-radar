@@ -8,11 +8,11 @@ it('serves detached opportunity, run, capability, research and task views for UI
   const list = await api.listOpportunities();
   expect(list).toHaveLength(5);
   const detail = await api.getOpportunity(list[0]!.opportunity_id);
-  expect(detail?.runs[0]?.research?.review.revealed).toBe(true);
+  expect(detail?.runs[0]?.research?.review?.revealed).toBe(true);
   expect(detail?.opportunity.short_code).toBe('OR-7F3A');
   const run = await api.getRun(workbenchRunId);
-  expect(run?.research?.card.numbers[2]?.estimate).toBeNull();
-  expect(run?.research?.card.score).toBe(64);
+  expect(run?.research?.card?.numbers[2]?.estimate).toBeNull();
+  expect(run?.research?.card?.score).toBe(64);
   const tasks = await api.listManualTasks(workbenchRunId);
   expect(tasks).toHaveLength(4);
   expect(tasks[3]?.material?.screenshot?.redacted_regions).toBe(2);
@@ -113,4 +113,21 @@ it('cancellation stops playback and prevents a later subscription from restartin
   expect(listener).toHaveBeenCalledTimes(1);
   off();
   offAgain();
+});
+
+it('names open discovery by the Beijing date on both sides of midnight UTC+8', async () => {
+  vi.useFakeTimers();
+  const api = createMockApi();
+  for (const [at, date, topic] of [
+    ['2026-11-27T15:59:59Z', '2026-11-27', ''],
+    ['2026-11-27T16:00:00Z', '2026-11-28', undefined],
+  ] as const) {
+    vi.setSystemTime(new Date(at));
+    const run = await api.createRun({ ...defaultConfig(), mode: 'discovery', topic });
+    expect(run.config).not.toHaveProperty('topic');
+    expect((await api.getOpportunity(run.config.opportunity_id!))?.opportunity.title).toBe(
+      '开放发现 · ' + date,
+    );
+    await expect(api.retryStage(run.run_id)).rejects.toThrow('没有可重试');
+  }
 });

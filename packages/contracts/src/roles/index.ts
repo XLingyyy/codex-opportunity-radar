@@ -153,6 +153,7 @@ export const reviewerOutputSchema = object({
       status: claimStatus,
       support: refs,
       opposition: refs,
+      assumptions: list(note),
       gaps: list(note),
     }),
     8,

@@ -61,10 +61,19 @@ export function questions(card?: EditorCard) {
     { question_id: 'Q-P1', question: '有哪些平台规则？' },
   ];
 }
-export function walkObjects(value: unknown, visit: (obj: Record<string, unknown>) => void) {
+export function walkObjects(
+  value: unknown,
+  visit: (obj: Record<string, unknown>, path: string) => void,
+  path = '',
+) {
   if (!value || typeof value !== 'object') return;
-  if (!Array.isArray(value)) visit(value as Record<string, unknown>);
-  Object.values(value).forEach((v) => walkObjects(v, visit));
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => walkObjects(v, visit, path + '[' + i + ']'));
+  } else {
+    visit(value as Record<string, unknown>, path);
+    for (const [key, child] of Object.entries(value))
+      walkObjects(child, visit, path ? path + '.' + key : key);
+  }
 }
 export function scopedLaunchIds(
   results: Results,
@@ -102,6 +111,7 @@ function compareTopics(claims: ReturnType<typeof registeredClaims>, review: Revi
           topic: q.topic as string,
           host: '主持人未提出对应主张',
           reviewer: q.judgment,
+          reviewer_assumptions: q.assumptions,
           differs: true,
         },
       ];
@@ -111,6 +121,7 @@ function compareTopics(claims: ReturnType<typeof registeredClaims>, review: Revi
         topic: q.topic,
         host: c.statement,
         reviewer: q.judgment,
+        reviewer_assumptions: q.assumptions,
         differs: c.status !== q.status || c.statement !== q.judgment,
       };
     });
@@ -121,13 +132,14 @@ function compareTopics(claims: ReturnType<typeof registeredClaims>, review: Revi
         topic: c.topic,
         host: c.statement,
         reviewer: '审查员未提交对应话题',
+        reviewer_assumptions: [],
         differs: true,
       });
   return comparison;
 }
 type Research = NonNullable<Run['research']>;
 export function projectResearch(run: Run, r: Results): Research | null {
-  if (!r.snapshot || !r.pin || !r.review) return null;
+  if (!r.snapshot || !r.pin || (!r.review && !r.host)) return null;
   const { rules } = r.pin,
     claims = registeredClaims(r.host),
     editor = r.card,
@@ -148,7 +160,7 @@ export function projectResearch(run: Run, r: Results): Research | null {
           : lower < 2 * reference
             ? 2
             : 3;
-  const scored: NonNullable<Research['card']['dimensions']> = {};
+  const scored: NonNullable<NonNullable<Research['card']>['dimensions']> = {};
   for (const [name, dim] of Object.entries(rules.dimensions)) {
     const judgment =
       name === 'hourly_return'
@@ -198,53 +210,60 @@ export function projectResearch(run: Run, r: Results): Research | null {
       resolution: (c.resolution + ' · ' + c.note).slice(0, 4096),
     })),
     follow_ups: r.host?.output.follow_ups.map((f) => ({ ...f, claim: formal(f.claim) })),
-    review: {
-      mode: review.mode,
-      submitted_at: review.at,
-      revealed: !!r.revealed,
-      comparison: r.revealed ? compareTopics(claims, review.output) : [],
-    },
-    card: {
-      summary: editor?.summary ?? '等待整理',
-      grade,
-      score,
-      score_band: grade.slice(0, 480) + ' 档 · ' + unknown.length + ' 项未知',
-      unknown_dimensions: unknown,
-      recommendable,
-      dimensions: scored,
-      recommendation_threshold: rules.recommendation.min_score,
-      numbers: editor?.numbers ?? [],
-      signals: editor?.timing.signals.map((s) => s.signal) ?? [],
-      next_review: (editor?.timing.next_review_condition.trim() || '等待整理').slice(0, 512),
-      gap: editor?.key_gap ?? '等待整理',
-      cheapest_test: editor?.cheapest_test.action ?? '等待整理',
-      ...(editor && {
-        payer: editor.payer,
-        offering: editor.offering,
-        transaction_event: editor.transaction_event,
-        dissent: editor.dissent,
-        veto: editor.veto,
-        evidence_level: editor.evidence_level,
-        raw_materials: editor.raw_materials,
-        timing: editor.timing,
-        cheapest_test_details: editor.cheapest_test,
-        other_candidates: editor.other_candidates,
-      }),
-      launch_plan: r.d1
-        ? r.d1.status === 'not_run_insufficient_evidence'
-          ? '因证据不足未运行'
-          : '公开调研已完成，记录了' +
-            r.d1.acquisition_channels.length +
-            '个获客渠道和' +
-            r.d1.workflow.length +
-            '个交付步骤。' +
-            (r.d2
-              ? r.d2.status === 'completed'
-                ? '单位经济已整理。'
-                : '单位经济缺少输入。'
-              : '等待单位经济整理。')
-        : null,
-      ...(r.d1 && { launch: { d1: r.d1, d2: r.d2 ?? null, metrics } }),
-    },
+    review_status: review
+      ? 'submitted'
+      : run.stages['blind-review'] === 'failed'
+        ? 'failed'
+        : 'pending',
+    review: review
+      ? {
+          mode: review.mode,
+          submitted_at: review.at,
+          revealed: !!r.revealed,
+          comparison: r.revealed ? compareTopics(claims, review.output) : [],
+        }
+      : null,
+    card: editor
+      ? {
+          summary: editor.summary,
+          grade,
+          score,
+          score_band: grade.slice(0, 480) + ' 档 · ' + unknown.length + ' 项未知',
+          unknown_dimensions: unknown,
+          recommendable,
+          dimensions: scored,
+          recommendation_threshold: rules.recommendation.min_score,
+          numbers: editor.numbers,
+          signals: editor.timing.signals.map((s) => s.signal),
+          next_review: (editor.timing.next_review_condition.trim() || '等待整理').slice(0, 512),
+          gap: editor.key_gap,
+          cheapest_test: editor.cheapest_test.action,
+          payer: editor.payer,
+          offering: editor.offering,
+          transaction_event: editor.transaction_event,
+          dissent: editor.dissent,
+          veto: editor.veto,
+          evidence_level: editor.evidence_level,
+          raw_materials: editor.raw_materials,
+          timing: editor.timing,
+          cheapest_test_details: editor.cheapest_test,
+          other_candidates: editor.other_candidates,
+          launch_plan: r.d1
+            ? r.d1.status === 'not_run_insufficient_evidence'
+              ? '因证据不足未运行'
+              : '公开调研已完成，记录了' +
+                r.d1.acquisition_channels.length +
+                '个获客渠道和' +
+                r.d1.workflow.length +
+                '个交付步骤。' +
+                (r.d2
+                  ? r.d2.status === 'completed'
+                    ? '单位经济已整理。'
+                    : '单位经济缺少输入。'
+                  : '等待单位经济整理。')
+            : null,
+          ...(r.d1 && { launch: { d1: r.d1, d2: r.d2 ?? null, metrics } }),
+        }
+      : null,
   };
 }

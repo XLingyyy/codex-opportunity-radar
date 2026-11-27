@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, CircleHelp, CirclePause, CircleX, RefreshCw } from 'lucide-react';
 import type { ManualTaskView, OpportunityDetail, RadarApi, Run } from '@radar/contracts';
 import { STAGES, formatClock, type StageId } from './labels';
-import { Chip, Dialog, Empty } from './ui';
+import { Chip, Dialog, Empty, Notice } from './ui';
 import { OverviewTab } from './tabs/Overview';
 import { SurfTab } from './tabs/Surf';
 import { RoundtableTab, ReviewPanel } from './tabs/Roundtable';
@@ -156,6 +156,16 @@ export function OpportunityView({
       {run ? (
         <>
           <Pipeline run={run} />
+          {run.state === 'failed' && (
+            <FailedStage
+              api={api}
+              run={run}
+              onRetried={async () => {
+                await loadRun();
+                await onChanged();
+              }}
+            />
+          )}
           <nav className="tabs" role="tablist">
             {TABS.map((t) => (
               <button
@@ -279,8 +289,51 @@ const STATE_TEXT: Record<string, string> = {
   skipped: '已跳过',
 };
 
+function FailedStage({
+  api,
+  run,
+  onRetried,
+}: {
+  api: RadarApi;
+  run: Run;
+  onRetried: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const failed = STAGES.find((s) => run.stages[s.id as StageId] === 'failed');
+  async function retry() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.retryStage(run.run_id);
+      await onRetried();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div style={{ marginTop: 12 }}>
+      <Notice tone="red" icon={<CircleX size={16} />}>
+        <div className="failed-stage">
+          <span>
+            运行在{failed ? `“${failed.label}”` : ''}
+            阶段失败。已完成阶段的结果和冻结的证据快照都会保留，重试只重新运行失败的阶段。
+          </span>
+          <button className="btn btn-sm" onClick={retry} disabled={busy}>
+            <RefreshCw size={14} />
+            {busy ? '正在重试…' : '重试失败的阶段'}
+          </button>
+        </div>
+        {error && <div style={{ marginTop: 6 }}>{error}</div>}
+      </Notice>
+    </div>
+  );
+}
+
 function Pipeline({ run }: { run: Run }) {
-  const review = run.research?.review.mode;
+  const review = run.research?.review?.mode;
   return (
     <ol className="pipeline" aria-label="流水线进度" style={{ listStyle: 'none', padding: 0 }}>
       {STAGES.map((s, i) => {

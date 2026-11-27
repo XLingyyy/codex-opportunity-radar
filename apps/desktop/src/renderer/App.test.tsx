@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import type { RadarApi, WorkspaceInfo } from '@radar/contracts';
+import type { RadarApi, Run, WorkspaceInfo } from '@radar/contracts';
 import { createMockApi } from '@radar/mock-api';
 import { App } from './App';
 
@@ -99,5 +99,39 @@ describe('renderer with the synthetic mock API', () => {
     fireEvent.click(button);
     expect(await screen.findByRole('button', { name: '重新检查' })).toBeTruthy();
     expect(probes).toBe(1);
+  });
+
+  it('keeps the host claims visible and offers a retry when the blind review failed', async () => {
+    const base = createMockApi();
+    const [first] = await base.listOpportunities();
+    const detail = (await base.getOpportunity(first!.opportunity_id))!;
+    const original = detail.runs[0]!;
+    const failed: Run = structuredClone(original);
+    failed.state = 'failed';
+    failed.stages['blind-review'] = 'failed';
+    failed.stages.digesting = 'pending';
+    failed.stages['launch-research'] = 'pending';
+    failed.stages['awaiting-decision'] = 'pending';
+    failed.research = { ...failed.research!, review_status: 'failed', review: null, card: null };
+    const retried: string[] = [];
+    window.radar = {
+      ...base,
+      getOpportunity: async () => ({ ...detail, runs: [failed] }),
+      getRun: async () => structuredClone(failed),
+      retryStage: async (id) => {
+        retried.push(id);
+        return structuredClone(failed);
+      },
+    };
+    render(<App />);
+    const retry = await screen.findByRole('button', { name: '重试失败的阶段' });
+    expect(screen.getByText(/“盲审”阶段失败/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: '圆桌' }));
+    expect(await screen.findByText('主张表')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: '盲审' }));
+    expect(await screen.findByText(/盲审失败/)).toBeTruthy();
+    fireEvent.click(retry);
+    await screen.findByRole('button', { name: '重试失败的阶段' });
+    expect(retried).toEqual([failed.run_id]);
   });
 });

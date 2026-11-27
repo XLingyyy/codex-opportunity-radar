@@ -52,6 +52,7 @@ export function roleFixture(order) {
         status: 'unknown',
         support: [],
         opposition: [],
+        assumptions: [],
         gaps: ['缺少依据'],
       })),
       evidence_level: { level: 'E0', basis: [], note: '信息有限' },

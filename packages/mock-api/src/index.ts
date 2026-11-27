@@ -162,6 +162,11 @@ export function createMockApi(intervalMs = 1000): RadarApi {
       emit(run.run_id, 'RunCreated', run);
       return structuredClone(getRun(run.run_id));
     },
+    async retryStage(id) {
+      getRun(id);
+      // Mock playback has no worker attempts or exhausted validation retries.
+      throw new Error('没有可重试的失败阶段');
+    },
     async cancelRun(id) {
       const run = getRun(id);
       if (id === playbackRunId) stop();
