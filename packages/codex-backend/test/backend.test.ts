@@ -54,6 +54,33 @@ const cmd = (scenario: string): Command => ({
   path: fake,
   args: [fake, scenario],
 });
+it('classifies schema rejections by provider code or a bad request for the schema field', () => {
+  for (const method of ['turn/start', 'thread/start', 'thread/resume', 'turn/completed', 'error']) {
+    for (const error of [
+      { code: -32000, data: { error: { code: 'invalid_json_schema' } } },
+      {
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 400 } },
+        additionalDetails: '{"param":"text.format.schema"}',
+      },
+      { code: 400, data: { param: 'text.format.schema' } },
+      { additionalDetails: 'HTTP 400 Bad Request, param: text.format.schema' },
+    ])
+      expect(classify(method, { ...error, message: 'PRIVATE-SERVER-TEXT' })).toMatchObject({
+        kind: 'output_schema_rejected',
+        message: '服务端拒绝了本角色的输出格式（output schema）',
+      });
+    for (const error of [
+      { code: 400, data: { param: 'model' } },
+      { code: 500, data: { param: 'text.format.schema' } },
+      { code: 400, message: 'User mentioned text.format.schema and invalid_json_schema' },
+      {
+        code: 400,
+        message: '{"error":{"message":"unrelated, code: invalid_json_schema","param":"model"}}',
+      },
+    ])
+      expect(classify(method, error).kind).toBe('backend');
+  }
+});
 describe.each([
   ['0.169.1', '63fc9ae6addbaafa02adc3571afff3c7f7e3f5c118a7347b6094eb6d662341f1'],
   ['0.172.0', 'b058122e541b0c5c1e1ea76675b37463c56e10396efb86878c9d8550e9764be5'],
@@ -838,6 +865,7 @@ describe.each([
     'stage',
     'deep-stage',
     'empty-stage',
+    'editor-schema',
     'quota',
     'waiting',
     'stubborn',
@@ -845,7 +873,7 @@ describe.each([
   ])(
     'integrates the real launcher, scheduler and writer for %s',
     async (scenario) => {
-      const { run, writer, scheduler, options } = await schedule(scenario);
+      const { run, writer, scheduler, options, errors } = await schedule(scenario);
       const inspect = () => scheduler.inspect('ws', run);
       const wait = { timeout: 18000, interval: 40 };
       try {
@@ -853,15 +881,58 @@ describe.each([
           await vi.waitFor(() => expect(inspect().run.state).toBe('failed'), wait);
           expect(inspect().attempts).toHaveLength(1);
           expect(inspect().attempts[0]?.end?.outcome).toBe('policy_violation');
+          expect(() => scheduler.retryStage('ws', run)).toThrow(
+            '该阶段因策略违规停用，请先重新检查能力',
+          );
           await expect(
             backend('normal').start({ ...binding, attempt_id: 'another' }, profile),
           ).rejects.toMatchObject({ kind: 'policy_violation' });
           return;
         }
-        if (['stage', 'deep-stage', 'empty-stage'].includes(scenario)) {
+        if (scenario === 'editor-schema') {
+          await vi.waitFor(() => expect(inspect().run.state).toBe('failed'), wait);
+          const failed = inspect().attempts.at(-1)!;
+          const reason = {
+            kind: 'output_schema_rejected',
+            detail: '服务端拒绝了本角色的输出格式（output schema）',
+          };
+          const history = writer.readFrom(1);
+          const settlement = history.find((e) => e.event_id === failed.end?.resultId)!;
+          expect(settlement.payload).toMatchObject({ outcome: 'failed', failure: reason });
+          expect(inspect().run.failure).toEqual({
+            stage_id: 'digesting',
+            role: 'editor',
+            ...reason,
+            at: settlement.recorded_at,
+          });
+          expect(errors).toEqual(['output_schema_rejected']);
+          expect(
+            history.filter(
+              (e) =>
+                e.event_type === 'OutputValidated' &&
+                (e.payload as { attempt_id: string }).attempt_id === failed.binding.attempt_id,
+            ),
+          ).toHaveLength(0);
+          expect(JSON.stringify(history)).not.toContain('PRIVATE-SCHEMA-DIAGNOSTIC');
+          expect(scheduler.retryStage('ws', run)).toMatchObject({
+            state: 'digesting',
+            failure: null,
+          });
+        }
+        if (['stage', 'deep-stage', 'empty-stage', 'editor-schema'].includes(scenario)) {
           await vi.waitFor(() => expect(inspect().run.state).toBe('awaiting-decision'), wait);
           const records = writer.readFrom(1).filter((e) => e.event_type === 'EvidenceSubmitted');
           const state = inspect();
+          if (scenario === 'editor-schema')
+            expect(state.attempts.map((a) => [a.binding.worker_id, a.end?.outcome])).toEqual([
+              ['surfer-1', 'completed'],
+              ['host', 'completed'],
+              ['reviewer', 'completed'],
+              ['editor', 'failed'],
+              ['editor', 'completed'],
+              ['researcher-d1', 'completed'],
+              ['researcher-d2', 'completed'],
+            ]);
           expect(state.run.research?.card?.recommendable).toBe(false);
           expect(state.attempts.map((a) => a.binding.variant).filter(Boolean)).toEqual(
             scenario !== 'empty-stage' ? ['d1', 'd2'] : ['d1'],

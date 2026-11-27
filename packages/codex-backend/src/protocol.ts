@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { Ajv, type AnySchemaObject, type ValidateFunction } from 'ajv';
 import { redactDiagnostic } from './stderr.js';
+import { failureDetails, type FailureKind } from '@radar/contracts';
 
 // Values enter this module as unknown. Only the pinned validator grants access to wire fields.
 // The generated TS files use extensionless imports and are deliberately outside the NodeNext build.
@@ -24,15 +25,7 @@ const responses = {
   'permissionProfile/list': 'v2/PermissionProfileListResponse',
 } as const;
 export type Method = keyof typeof responses;
-export type FailureKind =
-  | 'quota'
-  | 'authentication'
-  | 'protocol'
-  | 'crash'
-  | 'backend'
-  | 'policy'
-  | 'policy_violation'
-  | 'timeout';
+export type { FailureKind } from '@radar/contracts';
 export class BackendError extends Error {
   constructor(
     readonly kind: FailureKind,
@@ -42,11 +35,62 @@ export class BackendError extends Error {
   }
 }
 export class SandboxExecDenied extends BackendError {}
+function schemaRejected(error: Wire, status: unknown) {
+  const fields = [error, error.data, error.error, error.data?.error];
+  // TurnError also transports provider fields inside its message/additionalDetails.
+  const metadata: string[] = [];
+  for (const text of [error.message, error.additionalDetails]) {
+    if (typeof text !== 'string') continue;
+    const start = text.indexOf('{'),
+      end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        const body = JSON.parse(text.slice(start, end + 1));
+        fields.push(body, body?.error);
+        metadata.push(text.slice(0, start), text.slice(end + 1));
+        continue;
+      } catch {
+        // Non-JSON CLI diagnostics can still carry comma-separated provider fields.
+      }
+    }
+    metadata.push(text);
+  }
+  if (
+    fields.some(
+      (f) => f?.code === 'invalid_json_schema' || f?.codexErrorInfo === 'invalid_json_schema',
+    ) ||
+    metadata.some(
+      (s) =>
+        s.trim() === 'invalid_json_schema' ||
+        /(?:^|[,\n(])\s*code\s*[:=]\s*invalid_json_schema(?=[,\s)]|$)/i.test(s),
+    )
+  )
+    return true;
+  const badRequest =
+    status === 400 ||
+    fields.some(
+      (f) => f?.status === 400 || f?.httpStatusCode === 400 || f?.codexErrorInfo === 'badRequest',
+    ) ||
+    metadata.some((s) =>
+      /\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?: code)?)\s*[:=]?\s*400\b|\b400 Bad Request\b/i.test(s),
+    );
+  return (
+    badRequest &&
+    (fields.some((f) => f?.param === 'text.format.schema') ||
+      metadata.some((s) =>
+        /(?:^|[,\n(])\s*param\s*[:=]\s*text\.format\.schema(?=[,\s)]|$)/i.test(s),
+      ))
+  );
+}
 export function classify(method: string, error: Wire): BackendError {
   const info = error.codexErrorInfo ?? error.data?.codexErrorInfo;
   const code =
     typeof info === 'object' && info ? (Object.values(info)[0] as Wire | undefined) : undefined;
   const status = code?.httpStatusCode ?? error.data?.httpStatusCode ?? error.code;
+  const turnOrThread =
+    method === 'error' || method.startsWith('turn/') || method.startsWith('thread/');
+  if (turnOrThread && schemaRejected(error, status))
+    return new BackendError('output_schema_rejected', failureDetails.output_schema_rejected);
   const kind =
     [
       'sessionBudgetExceeded',
@@ -62,6 +106,7 @@ export function classify(method: string, error: Wire): BackendError {
         : [-32601, -32602, -32600].includes(status)
           ? 'protocol'
           : 'backend';
+  if (turnOrThread) return new BackendError(kind, failureDetails[kind]);
   const detail =
     typeof error.message === 'string' ? redactDiagnostic(error.message).slice(0, 300) : '';
   const diagnostic = method + ' returned ' + kind + (detail ? ': ' + detail : '');

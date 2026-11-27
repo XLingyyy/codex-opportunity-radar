@@ -2,6 +2,7 @@ import {
   addressedProposal,
   readSettlement,
   eventPayloads,
+  failureDetails,
   type Binding,
   type AttemptOutcome,
   type Decision,
@@ -28,6 +29,11 @@ export function emptyProjection() {
     frozenInputs: new Map<string, { evidence_snapshot_id: string; evidence_ids: string[] }>(),
     leases: new Map<string, Binding>(),
     attemptBindings: new Map<string, Binding>(),
+    validationFailures: new Map<string, string>(),
+    stageFailures: new Map<
+      string,
+      Partial<Record<Binding['stage_id'], NonNullable<Run['failure']>>>
+    >(),
     tasks: new Map<string, ManualTask>(),
     materials: new Map<string, ManualMaterial>(),
     decisions: new Map<string, Decision[]>(),
@@ -165,6 +171,7 @@ export function project(view: Projection, event: Envelope): Projection {
         updateOpportunity(view, item, event.recorded_at);
       }
       view.runs.set(item.run_id, item);
+      view.stageFailures.set(item.run_id, {});
       view.results.set(item.run_id, {});
       break;
     }
@@ -172,6 +179,8 @@ export function project(view: Projection, event: Envelope): Projection {
       const { stage_id } = eventPayloads.StageRetryRequested.parse(event.payload);
       const item = run();
       item.state = stage_id;
+      item.failure = null;
+      delete mustGet(view.stageFailures, item.run_id)[stage_id];
       item.stages[stage_id] = 'running';
       if (stage_id === 'surfing') item.surf_result = null;
       item.research = projectResearch(item, mustGet(view.results, event.stream_id));
@@ -183,6 +192,8 @@ export function project(view: Projection, event: Envelope): Projection {
       const item = run();
       item.state = change.state;
       item.stages[change.stage_id] = change.status;
+      if (change.state === 'failed' && change.status === 'failed')
+        item.failure = mustGet(view.stageFailures, item.run_id)[change.stage_id] ?? null;
       if (change.stage_id === 'blind-review' && item.research && !item.research.review)
         item.research.review_status = change.status === 'failed' ? 'failed' : 'pending';
       if (change.surf_result) item.surf_result = change.surf_result;
@@ -221,9 +232,13 @@ export function project(view: Projection, event: Envelope): Projection {
       run().research = projectResearch(run(), r);
       break;
     }
-    case 'OutputValidated':
-      eventPayloads.OutputValidated.parse(event.payload);
+    case 'OutputValidated': {
+      const result = eventPayloads.OutputValidated.parse(event.payload);
+      const lines = result.checks.filter((c) => !c.passed).flatMap((c) => c.detail.split('\n'));
+      if (lines.length)
+        view.validationFailures.set(result.attempt_id, lines.slice(0, 3).join('\n').slice(0, 4096));
       break;
+    }
     case 'EvidenceSnapshotFrozen': {
       const snap = eventPayloads.EvidenceSnapshotFrozen.parse(event.payload);
       mustGet(view.results, event.stream_id).snapshot = {
@@ -285,6 +300,30 @@ export function project(view: Projection, event: Envelope): Projection {
           : null;
       const update = settlement ?? eventPayloads.AttemptUnknown.parse(event.payload);
       const binding = mustGet(view.attemptBindings, update.attempt_id);
+      if (settlement) {
+        const validation = view.validationFailures.get(binding.attempt_id);
+        view.validationFailures.delete(binding.attempt_id);
+        if (settlement.outcome !== 'completed') {
+          const fallback =
+            settlement.outcome === 'limited'
+              ? 'quota'
+              : settlement.outcome === 'policy_violation'
+                ? 'policy_violation'
+                : 'backend';
+          const reason = validation
+            ? { kind: 'invalid_output' as const, detail: validation }
+            : (settlement.failure ??
+              ({ kind: fallback, detail: failureDetails[fallback] } as const));
+          const { stage_id, role, variant } = binding;
+          mustGet(view.stageFailures, binding.run_id)[stage_id] = {
+            stage_id,
+            role,
+            ...(variant && { variant }),
+            ...reason,
+            at: event.recorded_at,
+          };
+        }
+      }
       if (settlement?.artifact && settlement.outcome === 'completed') {
         const a = settlement.artifact;
         if (a.role !== binding.role || (a.role === 'researcher' && a.variant !== binding.variant))

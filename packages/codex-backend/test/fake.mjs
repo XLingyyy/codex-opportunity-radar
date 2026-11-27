@@ -11,7 +11,7 @@ import { roleFixture, injection } from '../../core/test/role-fixtures.mjs';
 if (process.env.ELECTRON_RUN_AS_NODE !== undefined) process.exit(23);
 const [scenario, ...args] = process.argv.slice(2);
 const version = process.env.RADAR_FAKE_CLI_VERSION ?? '0.169.1';
-const pipeline = ['stage', 'deep-stage', 'empty-stage'].includes(scenario);
+const pipeline = ['stage', 'deep-stage', 'empty-stage', 'editor-schema'].includes(scenario);
 if (args.includes('--version')) {
   console.log('codex-cli ' + version);
   process.exit(0);
@@ -313,6 +313,25 @@ async function run() {
     output.open_gaps = ['unexpected shell or image-viewing tool'];
   if (pipeline) {
     const order = JSON.parse(prompt);
+    if (
+      scenario === 'editor-schema' &&
+      order.binding.role === 'editor' &&
+      order.binding.lease_generation === 1
+    ) {
+      notify('turn/completed', {
+        threadId,
+        turn: {
+          ...turn(),
+          status: 'failed',
+          error: {
+            codexErrorInfo: 'badRequest',
+            message:
+              'HTTP 400 Bad Request: {"error":{"code":"invalid_json_schema","param":"text.format.schema","message":"PRIVATE-SCHEMA-DIAGNOSTIC"}}',
+          },
+        },
+      });
+      return;
+    }
     output = roleFixture(order);
     if (
       scenario === 'stage' &&

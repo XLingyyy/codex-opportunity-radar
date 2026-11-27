@@ -113,6 +113,14 @@ describe('renderer with the synthetic mock API', () => {
     failed.stages['launch-research'] = 'pending';
     failed.stages['awaiting-decision'] = 'pending';
     failed.research = { ...failed.research!, review_status: 'failed', review: null, card: null };
+    failed.failure = {
+      stage_id: 'blind-review',
+      role: 'reviewer',
+      kind: 'invalid_output',
+      detail:
+        'questions[topic=demand]: inferred requires assumptions\nquestions[topic=timing]: unknown requires gaps',
+      at: '2026-11-27T05:18:48.000Z',
+    };
     const retried: string[] = [];
     window.radar = {
       ...base,
@@ -126,6 +134,9 @@ describe('renderer with the synthetic mock API', () => {
     render(<App />);
     const retry = await screen.findByRole('button', { name: '重试失败的阶段' });
     expect(screen.getByText(/“盲审”阶段失败/)).toBeTruthy();
+    expect(screen.getByText(/审查员于 .* 失败/)).toBeTruthy();
+    expect(screen.getByText('questions[topic=demand]: inferred requires assumptions')).toBeTruthy();
+    expect(screen.getByText('questions[topic=timing]: unknown requires gaps')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: '圆桌' }));
     expect(await screen.findByText('主张表')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: '盲审' }));

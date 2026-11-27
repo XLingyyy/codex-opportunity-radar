@@ -4,8 +4,6 @@ import {
   type Envelope,
   type Run,
   type RunState,
-  type Artifact,
-  type AttemptOutcome,
   type eventPayloads,
 } from '@radar/contracts';
 import type { z } from 'zod';
@@ -18,7 +16,7 @@ export interface Attempt extends Payload<'AttemptStarted'> {
   failures?: string[];
   cancelAt?: number;
   forceRequested?: boolean;
-  end?: { outcome: AttemptOutcome; tick: number; resultId: string; artifact: Artifact | null };
+  end?: Payload<'AttemptSettled'> & { resultId: string };
 }
 export interface ScheduledRun {
   plan: Payload<'RunScheduled'>;

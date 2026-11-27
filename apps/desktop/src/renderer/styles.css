@@ -1383,3 +1383,11 @@ textarea.input {
   flex-wrap: wrap;
   justify-content: space-between;
 }
+.failure-detail {
+  margin-top: 8px;
+  font-size: 13px;
+}
+.failure-detail ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}

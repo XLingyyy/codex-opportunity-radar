@@ -626,6 +626,12 @@ it('recovers the first-run discovery timeline after two invalid blind reviews', 
   invalid(second, review);
   expect(inspect()).toMatchObject({
     state: 'failed',
+    failure: {
+      stage_id: 'blind-review',
+      role: 'reviewer',
+      kind: 'invalid_output',
+      detail: v.checks[0]!.detail,
+    },
     research: { claims, review_status: 'failed', review: null, card: null },
   });
   const history = writer.readFrom(1);
@@ -709,10 +715,12 @@ it('restores both attempts per user retry and enforces the per-stage limit acros
   expect(events('StageRetryRequested')).toHaveLength(3);
   expect(events('AttemptStarted')).toHaveLength(8);
 });
-it('rejects terminal failures without exhausted invalid attempts or a failed stage', () => {
+it('retries a backend failure in surfing and requires a failed stage', () => {
   const run = scheduler.start('ws', config());
   finish(jobs()[0]!, 'failed');
-  expect(() => scheduler.retryStage('ws', run)).toThrow();
+  expect(scheduler.retryStage('ws', run)).toMatchObject({ state: 'surfing', failure: null });
+  expect(jobs()[0]!.binding.lease_generation).toBe(2);
+  finish(jobs()[0]!, 'failed');
   writer.append({
     stream_id: run,
     event_type: 'StageChanged',
@@ -720,7 +728,45 @@ it('rejects terminal failures without exhausted invalid attempts or a failed sta
     idempotency_key: 'no-failed-stage',
   });
   expect(() => scheduler.retryStage('ws', run)).toThrow();
-  expect(events('StageRetryRequested')).toHaveLength(0);
+  expect(events('StageRetryRequested')).toHaveLength(1);
+});
+
+it.each([
+  'invalid',
+  'limited',
+  'interrupted',
+  'aborted',
+  'stopped',
+  'blocked',
+  'completed',
+] as const)('checks the last settlement of a historical failed stage (%s)', (outcome) => {
+  const run = scheduler.start('ws', config());
+  finish(jobs()[0]!, 'failed');
+  const history = writer
+    .readFrom(1)
+    .map((e) =>
+      e.event_type === 'AttemptSettled'
+        ? { ...e, payload: { ...(e.payload as object), outcome } }
+        : e,
+    );
+  scheduler.close();
+  writer.close();
+  const path = mkdtempSync(join(dir, 'historical-'));
+  writeFileSync(
+    join(path, 'events.jsonl'),
+    history.map((e) => JSON.stringify(e)).join('\n') + '\n',
+  );
+  writer = WorkspaceWriter.open(path);
+  scheduler = open();
+  if (outcome === 'blocked' || outcome === 'completed') {
+    expect(() => scheduler.retryStage('ws', run)).toThrow();
+    expect(events('StageRetryRequested')).toHaveLength(0);
+    return;
+  }
+  scheduler.retryStage('ws', run);
+  if (outcome === 'limited') scheduler.resumeQueue();
+  expect(jobs()[0]?.binding.lease_generation).toBe(2);
+  expect(events('StageRetryRequested')).toHaveLength(1);
 });
 
 it('restarts only D2 when reopening after a durable launch-stage retry request', () => {

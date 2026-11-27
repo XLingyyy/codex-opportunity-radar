@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { backendFailureKind } from './failure.js';
 import {
   assessmentSchema,
   claimSchema,
@@ -14,6 +15,7 @@ import {
   runState,
   stage,
   stageState,
+  variant,
   surfResult,
   timestamp,
   uuid,
@@ -145,6 +147,17 @@ export const runSchema = z.strictObject({
   config: runConfigSchema,
   started_at: timestamp,
   state: runState,
+  failure: z
+    .strictObject({
+      stage_id: stage,
+      role,
+      variant: variant.optional(),
+      kind: z.union([backendFailureKind, z.literal('invalid_output')]),
+      detail: note,
+      at: timestamp,
+    })
+    .nullable()
+    .default(null),
   stages: z.record(stage, stageState),
   coverage,
   surf_result: surfResult.nullable(),

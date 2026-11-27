@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Capabilities } from './capabilities.js';
 import { DesktopHost } from './host.js';
+import type { FailureKind } from '@radar/contracts';
 import { registerIpc, trustedDocument } from './ipc.js';
 
 const dev = process.argv.includes('--radar-dev') && !app.isPackaged;
@@ -23,9 +24,9 @@ async function start() {
   app.setAppLogsPath(join(data, 'logs'));
   mkdirSync(app.getPath('logs'), { recursive: true });
   const sessionLog = join(app.getPath('logs'), 'main.jsonl');
-  const log = (kind: string, id: string) => {
+  const log = (kind: string, id: string, category?: FailureKind) => {
     try {
-      appendFileSync(sessionLog, JSON.stringify({ kind, id }) + '\n', { mode: 0o600 });
+      appendFileSync(sessionLog, JSON.stringify({ kind, id, category }) + '\n', { mode: 0o600 });
     } catch {
       /* Logging must not interrupt shutdown or event delivery. */
     }

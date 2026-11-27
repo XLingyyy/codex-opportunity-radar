@@ -3,11 +3,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { jobIsEmpty } from './windows-job.js';
-import type { Binding, CapabilityReport } from '@radar/contracts';
+import type { Binding, CapabilityReport, FailureKind } from '@radar/contracts';
 import type { Scheduler, WorkerLauncher, WorkOrder } from '@radar/core';
 import { AppServerBackend, type BackendOptions } from './backend.js';
 import { alive } from './process.js';
-import { BackendError, type FailureKind } from './protocol.js';
+import { BackendError } from './protocol.js';
 
 type Options = Omit<BackendOptions, 'input' | 'probeInstructions'> & {
   endpoint: (workspace: string) => string;
@@ -106,6 +106,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
     const { binding } = order;
     let outcome: 'completed' | 'limited' | 'failed' | 'interrupted' | 'policy_violation' = 'failed';
     let output: unknown;
+    let failure: FailureKind | undefined;
     try {
       const a = await active.backend.start(binding, {
         ...order.profile,
@@ -121,25 +122,25 @@ export class CodexWorkerLauncher implements WorkerLauncher {
           }
           if (event.event_type === 'TurnCompleted') outcome = 'completed';
           if (event.event_type === 'TurnInterrupted') outcome = 'interrupted';
-          if (event.event_type === 'TurnFailed') {
-            const kind = (event.payload as { kind: FailureKind }).kind;
-            outcome = kind === 'policy_violation' ? kind : kind === 'quota' ? 'limited' : 'failed';
-            this.options.onError?.(binding, kind);
-          }
+          if (event.event_type === 'TurnFailed')
+            failure = (event.payload as { kind: FailureKind }).kind;
         }
       } finally {
         await active.backend.dispose(a);
       }
     } catch (error) {
-      const kind = error instanceof BackendError ? error.kind : 'backend';
-      outcome = kind === 'policy_violation' ? kind : kind === 'quota' ? 'limited' : 'failed';
-      this.options.onError?.(binding, kind);
+      failure ??= error instanceof BackendError ? error.kind : 'backend';
+    }
+    if (failure) {
+      outcome =
+        failure === 'policy_violation' ? failure : failure === 'quota' ? 'limited' : 'failed';
+      this.options.onError?.(binding, failure);
     }
     // An exception while stopping a child is not evidence that the tree stopped.
     await active.backend.force(binding);
     this.recordExit(binding, active);
     if (!active.forcing)
-      this.options.settle(binding.workspace_id, binding.attempt_id, outcome, output);
+      this.options.settle(binding.workspace_id, binding.attempt_id, outcome, output, failure);
   }
   private recordExit(b: Binding, a: Active) {
     a.stopped = true;

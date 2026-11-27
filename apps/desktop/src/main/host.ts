@@ -3,6 +3,7 @@ import { mkdirSync, existsSync, readFileSync, readdirSync, realpathSync } from '
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  backendFailureKind,
   decisionSchema,
   eventSchema,
   externalUrlSchema,
@@ -12,11 +13,17 @@ import {
   type CapabilityReport,
   type Decision,
   type Envelope,
+  type FailureKind,
   type ManualMaterial,
   type RadarApi,
   type RunConfig,
 } from '@radar/contracts';
-import { CodexWorkerLauncher, capabilityGates, type Command } from '@radar/codex-backend';
+import {
+  BackendError,
+  CodexWorkerLauncher,
+  capabilityGates,
+  type Command,
+} from '@radar/codex-backend';
 import {
   WorkspaceWriter,
   readWorkspaceManifest,
@@ -44,7 +51,7 @@ interface HostOptions {
   external: (url: string) => Promise<void>;
   capabilities: Pick<Capabilities, 'cached' | 'check'>;
   launcher?: (options: LauncherOptions) => Launcher;
-  log?: (kind: string, id: string) => void;
+  log?: (kind: string, id: string, category?: FailureKind) => void;
 }
 interface Session {
   entry: Recent;
@@ -148,8 +155,12 @@ export class DesktopHost implements RadarApi {
           command: cache.cmd,
           report: cache.report,
           settle: (...args) => scheduler!.settle(...args),
-          onError: (binding, kind) =>
-            this.options.log?.(typeof kind === 'string' ? kind : 'backend', binding.attempt_id),
+          onError: (binding, error) => {
+            const category = backendFailureKind.safeParse(
+              error instanceof BackendError ? error.kind : error,
+            );
+            this.options.log?.('backend', binding.attempt_id, category.data ?? 'backend');
+          },
         };
         launcher = this.options.launcher?.(options) ?? new CodexWorkerLauncher(options);
         scheduler = new Scheduler({ [workspace_id]: writer }, launcher, { concurrency: 3 });

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { roleSchemas, roleKey, rulesSchema, type Binding } from '@radar/contracts';
 
@@ -63,12 +64,28 @@ export function expandPrompt(
     throw new Error('Unresolved prompt placeholder');
   return { ...versions, developerInstructions };
 }
+export function modelOutputSchema(schema: z.ZodType) {
+  return z.toJSONSchema(schema, {
+    target: 'draft-7',
+    override: ({ jsonSchema: node }) => {
+      if (!Array.isArray(node.items)) return;
+      const rest = node.additionalItems;
+      const positions = rest === false ? node.items : [...node.items, rest ?? {}];
+      const item = positions[0] ?? {};
+      if (!positions.every((position) => isDeepStrictEqual(position, item)))
+        throw new Error('Heterogeneous tuples cannot be represented in a model output schema');
+      // Zod supplies minItems/maxItems, including the bounds for optional positions.
+      node.items = item;
+      delete node.additionalItems;
+    },
+  });
+}
 export function rolePrompt(binding: Pick<Binding, 'role' | 'variant'>, rulesVersion: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}-[a-f0-9]{16}$/.test(rulesVersion))
     throw new Error('Invalid rules fingerprint');
   const key = roleKey(binding);
   const read = (name: string) =>
     readFileSync(new URL('../prompts/' + name, import.meta.url), 'utf8');
-  const outputSchema = z.toJSONSchema(roleSchemas[key], { target: 'draft-7' });
+  const outputSchema = modelOutputSchema(roleSchemas[key]);
   return { ...expandPrompt(read(key + '.md'), read, outputSchema, rulesVersion), outputSchema };
 }

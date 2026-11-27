@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, CircleHelp, CirclePause, CircleX, RefreshCw } from 'lucide-react';
 import type { ManualTaskView, OpportunityDetail, RadarApi, Run } from '@radar/contracts';
-import { STAGES, formatClock, type StageId } from './labels';
+import { ROLE_LABELS, STAGES, formatClock, type StageId } from './labels';
 import { Chip, Dialog, Empty, Notice } from './ui';
 import { OverviewTab } from './tabs/Overview';
 import { SurfTab } from './tabs/Surf';
@@ -301,6 +301,18 @@ function FailedStage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const failed = STAGES.find((s) => run.stages[s.id as StageId] === 'failed');
+  const failure = run.failure;
+  const blocked = failure?.kind === 'policy_violation';
+  const who = failure
+    ? (ROLE_LABELS[failure.role] ?? failure.role) +
+      (failure.variant ? ' ' + failure.variant.toUpperCase() : '')
+    : null;
+  // invalid_output details are program-generated validation items, one per line.
+  const details = failure
+    ? failure.kind === 'invalid_output'
+      ? failure.detail.split('\n').filter(Boolean).slice(0, 3)
+      : [failure.detail]
+    : [];
   async function retry() {
     setBusy(true);
     setError(null);
@@ -321,11 +333,28 @@ function FailedStage({
             运行在{failed ? `“${failed.label}”` : ''}
             阶段失败。已完成阶段的结果和冻结的证据快照都会保留，重试只重新运行失败的阶段。
           </span>
-          <button className="btn btn-sm" onClick={retry} disabled={busy}>
+          <button
+            className="btn btn-sm"
+            onClick={retry}
+            disabled={busy || blocked}
+            title={blocked ? '策略违规的阶段不能直接重试，请先在“能力与权限”中重新检查' : undefined}
+          >
             <RefreshCw size={14} />
             {busy ? '正在重试…' : '重试失败的阶段'}
           </button>
         </div>
+        {failure && (
+          <div className="failure-detail">
+            <div>
+              {who}于 {formatClock(failure.at)} 失败：
+            </div>
+            <ul>
+              {details.map((d, i) => (
+                <li key={i}>{d}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {error && <div style={{ marginTop: 6 }}>{error}</div>}
       </Notice>
     </div>

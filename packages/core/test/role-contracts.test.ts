@@ -1,7 +1,9 @@
 import { it, expect } from 'vitest';
+import { z } from 'zod';
 import { readFileSync } from 'node:fs';
 import {
   bindingSchema,
+  attemptFailureSchema,
   roleSchemas,
   newRun,
   roleArtifactSchema,
@@ -14,7 +16,14 @@ import {
   readSettlement,
   surferSlice,
 } from '@radar/contracts';
-import { rolePrompt, expandPrompt, loadRules, jsonVersion, type WorkOrder } from '@radar/core';
+import {
+  modelOutputSchema,
+  rolePrompt,
+  expandPrompt,
+  loadRules,
+  jsonVersion,
+  type WorkOrder,
+} from '@radar/core';
 import { numericMentions } from '../src/numeric-text.js';
 import { computeFormula } from '../src/metrics.js';
 import { validateOutput, type ValidationInput } from '../src/validation.js';
@@ -66,20 +75,60 @@ const ctx = (b: (typeof roles)[number]): ValidationInput => ({
   results,
 });
 const check = (b: (typeof roles)[number], raw: unknown) => validateOutput(raw, ctx(b));
+it('accepts only the fixed description paired with each backend failure kind', () => {
+  for (const detail of ['PRIVATE-SERVER-TEXT', '认证失败'])
+    expect(attemptFailureSchema.safeParse({ kind: 'timeout', detail }).success).toBe(false);
+});
 it.each(roles)(
   'assembles, fingerprints and validates the strict contract for $role/$variant',
   (b) => {
     const p = rolePrompt(b, pin.rules_version);
     expect(p.developerInstructions).not.toMatch(/@include|\{\{/);
     expect(p.developerInstructions).toContain(p.prompt_version);
-    function verifyWire(node: unknown) {
-      if (!node || typeof node !== 'object') return;
-      if ('type' in node && node.type === 'object')
-        expect(node).toHaveProperty('additionalProperties', false);
-      if ('type' in node && node.type === 'array') expect(node).toHaveProperty('maxItems');
-      Object.values(node).forEach(verifyWire);
+    const keywords = new Set([
+      '$schema',
+      'type',
+      'properties',
+      'required',
+      'additionalProperties',
+      'items',
+      'enum',
+      'const',
+      'anyOf',
+      'description',
+      'minItems',
+      'maxItems',
+      'minLength',
+      'maxLength',
+      'pattern',
+      'minimum',
+      'maximum',
+      'not',
+      '$ref',
+      'definitions',
+    ]);
+    function verifyWire(node: z.core.JSONSchema.JSONSchema) {
+      for (const key of Object.keys(node)) expect(keywords.has(key), key).toBe(true);
+      if (node.type === 'object') expect(node).toHaveProperty('additionalProperties', false);
+      if (node.type === 'array') {
+        expect(node).toHaveProperty('maxItems');
+        expect(node.items).toStrictEqual(expect.any(Object));
+        expect(Array.isArray(node.items)).toBe(false);
+      }
+      const definitions = node.definitions as
+        Record<string, z.core.JSONSchema.JSONSchema> | undefined;
+      for (const child of [
+        ...Object.values(node.properties ?? {}),
+        ...Object.values(definitions ?? {}),
+        ...(node.anyOf ?? []),
+        node.items,
+        node.not,
+        node.additionalProperties,
+      ])
+        if (child && typeof child === 'object' && !Array.isArray(child)) verifyWire(child);
     }
     verifyWire(p.outputSchema);
+    expect(p.schema_version).toBe(jsonVersion(p.outputSchema));
     const raw = fixture(b, results);
     expect(check(b, raw).checks.map((c) => c.passed)).toEqual([true, true, true, true, true]);
     expect(check(b, { ...(raw as object), unexpected: true }).checks[0]?.name).toBe('schema');
@@ -87,6 +136,49 @@ it.each(roles)(
     expect(roleArtifactSchema.parse({ ...b, output: raw }).role).toBe(b.role);
   },
 );
+it('rewrites only homogeneous tuples and keeps both role parsers strict about intervals', () => {
+  expect(() => modelOutputSchema(z.tuple([z.number(), z.string()]))).toThrow(/heterogeneous/i);
+  expect(() => modelOutputSchema(z.tuple([z.number(), z.number().min(1)]))).toThrow();
+  const wireInterval = {
+    anyOf: [
+      { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
+      { type: 'null' },
+    ],
+  };
+  expect(rolePrompt({ role: 'editor' }, pin.rules_version).outputSchema).toHaveProperty(
+    'properties.numbers.items.properties.interval',
+    wireInterval,
+  );
+  expect(
+    rolePrompt({ role: 'researcher', variant: 'd1' }, pin.rules_version).outputSchema,
+  ).toHaveProperty(
+    'properties.sourcing.items.properties.options.items.properties.cost.properties.interval',
+    wireInterval,
+  );
+  const record = computeFormula(
+    'labor_minutes_v1',
+    rows('labor_minutes_v1', [1, 1, 1, 1, 1], [2, 2, 2, 2, 2]),
+  );
+  const d1 = roleSchemas['researcher-d1'].parse(
+    fixture({ role: 'researcher', variant: 'd1' }, results),
+  );
+  for (const interval of [[5, 10], [5], [5, 10, 15], [10, 5]]) {
+    const cost = { ...record, interval };
+    const accepted = interval.length === 2 && interval[0]! <= interval[1]!;
+    expect(roleSchemas.editor.safeParse({ ...editor, numbers: [cost] }).success).toBe(accepted);
+    expect(
+      roleSchemas['researcher-d1'].safeParse({
+        ...d1,
+        sourcing: [
+          {
+            material: '材料',
+            options: [{ description: '报价', restrictions: null, evidence_refs: [], cost }],
+          },
+        ],
+      }).success,
+    ).toBe(accepted);
+  }
+});
 it('normalizes checkout newlines and key order, rejects unknown and nested substitutions', () => {
   const source = 'body\r\n<!-- @include common-output.md -->';
   const compile = (s = source, schema: unknown = { a: 1, b: 2 }, common = '{{prompt_version}}') =>

@@ -12,7 +12,8 @@ import { resolve, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { defaultConfig, fixtureEvents } from '@radar/mock-api';
 import { WorkspaceWriter } from '@radar/core';
-import { capabilityGates } from '@radar/codex-backend';
+import { BackendError, capabilityGates } from '@radar/codex-backend';
+import { binding } from '../../../packages/gateway/test/support.js';
 import { DesktopHost } from '../src/main/host.js';
 import { Capabilities, unchecked } from '../src/main/capabilities.js';
 
@@ -37,6 +38,39 @@ function folder(name: string) {
   mkdirSync(p, { recursive: true });
   return p;
 }
+it('logs only the attempt ID and backend category for launcher errors', async () => {
+  host = new DesktopHost({
+    data: join(base, 'data'),
+    excluded: [],
+    choose: async () => path,
+    external,
+    log,
+    capabilities: { cached: async () => ({ report, cmd: undefined }), check: async () => report },
+    launcher: ({ onError }) => {
+      onError!(binding, 'output_schema_rejected');
+      onError!(binding, new BackendError('timeout', 'PRIVATE-SERVER-TEXT'));
+      onError!(binding, new Error('PRIVATE-SERVER-TEXT'));
+      // A promise rejection can carry an arbitrary value at runtime.
+      onError!(binding, 'PRIVATE-SERVER-TEXT' as never);
+      return {
+        start,
+        requestCancel: cancel,
+        confirmedStopped: () => true,
+        forceStopTree: () => true,
+        close() {},
+        updateCapability() {},
+      };
+    },
+  });
+  await host.createWorkspace();
+  expect(log.mock.calls).toEqual(
+    ['output_schema_rejected', 'timeout', 'backend', 'backend'].map((kind) => [
+      'backend',
+      binding.attempt_id,
+      kind,
+    ]),
+  );
+});
 function make() {
   return new DesktopHost({
     data: join(base, 'data'),

@@ -13,6 +13,7 @@ import {
   surfResult,
 } from './domain.js';
 import { runSchema } from './api.js';
+import { attemptFailureSchema } from './failure.js';
 
 import { reviewerOutputSchema, roleArtifactSchema } from './roles/index.js';
 import { rulesSchema } from './roles/rules.js';
@@ -80,6 +81,7 @@ export const scheduleEvents = {
   AttemptSettled: z.strictObject({
     attempt_id: id,
     outcome: attemptOutcome,
+    failure: attemptFailureSchema.optional(),
     tick,
     artifact: roleArtifactSchema.nullable(),
     content_hash: digest.nullable(),

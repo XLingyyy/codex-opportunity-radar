@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   formulas,
+  failureDetails,
+  type FailureKind,
   surferSlice,
   type CapabilityReport,
   type Rules,
@@ -144,16 +146,6 @@ function sameJob(previous: Attempt, binding: Binding, round: number) {
     previous.round === round
   );
 }
-function exhausted(current: ScheduledRun, attempt: Attempt) {
-  const from = current.retries[attempt.binding.stage_id]?.from ?? 0;
-  return (
-    attempt.end?.outcome === 'failed' &&
-    !!attempt.failures?.length &&
-    current.attempts
-      .slice(from)
-      .some((a) => sameJob(a, attempt.binding, attempt.round) && a.end?.outcome === 'invalid')
-  );
-}
 export class StageRetryError extends Error {}
 export class Scheduler {
   private readonly views = new Map<WorkspaceWriter, View>();
@@ -254,14 +246,12 @@ export class Scheduler {
     );
     if (current.run.state !== 'failed' || !stage) throw new StageRetryError('没有可重试的失败阶段');
     const from = current.retries[stage]?.from ?? 0;
-    const latest = new Map(
-      current.attempts
-        .slice(from)
-        .filter((a) => a.binding.stage_id === stage)
-        .map((a) => [a.binding.worker_id, a]),
-    );
-    if (![...latest.values()].some((a) => exhausted(current, a)))
-      throw new StageRetryError('该阶段并非因校验重试次数用尽而失败');
+    const attempts = current.attempts.slice(from).filter((a) => a.binding.stage_id === stage);
+    if (attempts.some((a) => a.end?.outcome === 'policy_violation'))
+      throw new StageRetryError(failureDetails.policy_violation);
+    const last = attempts.at(-1);
+    if (!last || !(last.end?.outcome === 'failed' || waitingRetry(last)))
+      throw new StageRetryError('该阶段没有可重试的失败尝试');
     if ((current.retries[stage]?.count ?? 0) >= 3)
       throw new StageRetryError('该阶段已重试多次，请检查失败原因');
     emit(writer, runId, 'StageRetryRequested', {
@@ -285,6 +275,7 @@ export class Scheduler {
       'completed' | 'failed' | 'limited' | 'blocked' | 'interrupted' | 'policy_violation'
     >,
     output?: unknown,
+    failure?: FailureKind,
   ) {
     const writer = this.writer(workspace);
     const state = this.view(writer);
@@ -338,6 +329,7 @@ export class Scheduler {
       attempt,
       attempt.forceRequested && outcome !== 'policy_violation' ? 'aborted' : outcome,
       artifact,
+      failure,
     );
     this.tick();
   }
@@ -346,10 +338,12 @@ export class Scheduler {
     attempt: Attempt,
     outcome: AttemptOutcome,
     artifact: Artifact | null = null,
+    failure?: FailureKind,
   ) {
     emit(writer, attempt.binding.run_id, 'AttemptSettled', {
       attempt_id: attempt.binding.attempt_id,
       outcome,
+      ...(failure && { failure: { kind: failure, detail: failureDetails[failure] } }),
       artifact,
       content_hash: artifact ? contentHash(artifact) : null,
       tick: this.now(),
@@ -530,7 +524,6 @@ export class Scheduler {
           if (
             retry &&
             previous?.end?.outcome === 'failed' &&
-            previous.failures?.length &&
             current.attempts.indexOf(previous) < retry.from
           ) {
             if (schedule('surfing', worker.worker_id, round)) return true;
@@ -813,11 +806,11 @@ export class Scheduler {
       // A launch exception cannot prove that a process was never created.
       writer.revoke(binding.attempt_id);
       if (this.stopped(binding))
-        this.finish(writer, { ...plan, binding, unknown: false }, 'failed');
+        this.finish(writer, { ...plan, binding, unknown: false }, 'failed', null, 'backend');
       else emit(writer, current.run.run_id, 'AttemptUnknown', { attempt_id: binding.attempt_id });
       return;
     }
     if (launchStatus === 'limited')
-      this.finish(writer, { ...plan, binding, unknown: false }, 'limited');
+      this.finish(writer, { ...plan, binding, unknown: false }, 'limited', null, 'quota');
   }
 }
