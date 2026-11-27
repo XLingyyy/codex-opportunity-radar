@@ -6,15 +6,14 @@ import { randomUUID } from 'node:crypto';
 import { join, basename, sep } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { roleFixture, injection } from '../../core/test/role-fixtures.mjs';
 // A Node-mode helper may receive the Electron flag, the CLI peer never may.
 if (process.env.ELECTRON_RUN_AS_NODE !== undefined) process.exit(23);
 const [scenario, ...args] = process.argv.slice(2);
+const version = process.env.RADAR_FAKE_CLI_VERSION ?? '0.169.1';
 const pipeline = ['stage', 'deep-stage', 'empty-stage'].includes(scenario);
 if (args.includes('--version')) {
-  console.log('codex-cli 0.169.1');
+  console.log('codex-cli ' + version);
   process.exit(0);
 }
 if (args.includes('--help')) {
@@ -32,7 +31,8 @@ if (args.includes('generate-json-schema')) {
       else writeFileSync(to, readFileSync(from));
     }
   }
-  generate(fileURLToPath(new URL('../protocol/0.169.1/schema/', import.meta.url)), out);
+  if (!['0.169.1', '0.172.0'].includes(version)) throw new Error('No fixture binding');
+  generate(fileURLToPath(new URL('../protocol/' + version + '/schema/', import.meta.url)), out);
   if (scenario === 'mismatch') writeFileSync(join(out, 'extra.json'), '{}');
   process.exit(0);
 }
@@ -60,11 +60,13 @@ async function crashWithDiagnostic() {
 }
 if (scenario === 'startup-stderr') await crashWithDiagnostic();
 const inherited =
-  scenario === 'inherit'
-    ? ['unreal-mcp', 'cua_repl']
-    : scenario.startsWith('unsafe:')
-      ? [scenario.slice('unsafe:'.length)]
-      : [];
+  scenario === 'scoped-inheritance'
+    ? ['unwanted']
+    : scenario === 'inherit'
+      ? ['unreal-mcp', 'cua_repl']
+      : scenario.startsWith('unsafe:')
+        ? [scenario.slice('unsafe:'.length)]
+        : [];
 const config = Object.fromEntries(
   args.flatMap((arg, i) =>
     args[i - 1] === '-c' ? [arg.split('=').map((x) => x.replace(/^"|"$/g, ''))] : [],
@@ -88,7 +90,7 @@ const thread = () => ({
   sessionId: threadId,
   modelProvider: 'fixture',
   projectId: null,
-  cliVersion: '0.169.1',
+  cliVersion: version,
   createdAt: 0,
   updatedAt: 0,
   cwd,
@@ -123,6 +125,7 @@ function ask(method, params) {
 const tools = ['submit_evidence', 'report_gap', 'request_finish', 'read_evidence'];
 const mcp = (name) => ({
   name,
+  ...(version === '0.172.0' && { environmentId: name === 'radar' ? 'fixture-env' : null }),
   authStatus: 'unsupported',
   runtimeStatus: 'connected',
   tools: Object.fromEntries(tools.map((name) => [name, { name, inputSchema: { type: 'object' } }])),
@@ -130,10 +133,13 @@ const mcp = (name) => ({
   resourceTemplates: [],
 });
 async function submit(proposal) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
   const start = {
     type: 'mcpToolCall',
     id: randomUUID(),
     server: 'radar',
+    ...(version === '0.172.0' && { environmentId: 'fixture-env' }),
     tool: 'submit_evidence',
     status: 'inProgress',
     arguments: proposal,
@@ -157,6 +163,16 @@ async function submit(proposal) {
 }
 async function run() {
   notify('turn/started', { threadId, turn: turn() });
+  if (scenario === 'version-notice') notify('thread/search/partial', { data: 'invalid' });
+  if (scenario === 'new-registration') {
+    notify('mcpServer/startupStatus/updated', {
+      threadId,
+      name: 'radar',
+      environmentId: 'new-env',
+      status: 'ready',
+    });
+    return;
+  }
   if (scenario === 'waiting' || scenario === 'stubborn') {
     const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},60000)'], {
       stdio: 'ignore',
@@ -169,12 +185,13 @@ async function run() {
     process.exit(17);
   }
   if (scenario === 'turn-stderr') await crashWithDiagnostic();
-  if (scenario === 'foreign-server' || scenario === 'foreign-tool') {
+  if (['foreign-server', 'foreign-tool', 'foreign-environment'].includes(scenario)) {
     item(
       {
         type: 'mcpToolCall',
         id: 'fixture',
         server: scenario === 'foreign-server' ? 'other' : 'radar',
+        ...(scenario === 'foreign-environment' && { environmentId: 'other-env' }),
         tool: scenario === 'foreign-tool' ? 'unknown' : 'read_evidence',
         status: 'inProgress',
         arguments: {},
@@ -416,6 +433,10 @@ async function handle(message) {
       reply({
         config: {
           ...config,
+          ...(scenario === 'auto-reviewer' && { approvals_reviewer: 'auto_review' }),
+          ...(scenario === 'tool-reviewer' && {
+            apps: { fixture: { tools: { read: { approvals_reviewer: 'future_reviewer' } } } },
+          }),
           web_search: scenario === 'wrong-d2-web' ? 'live' : config.web_search,
           features: {
             shell_tool: scenario === 'bad-shell' || config['features.shell_tool'] !== 'false',
@@ -440,6 +461,12 @@ async function handle(message) {
       reply({
         data: [
           ...inherited.map(mcp),
+          ...(scenario === 'scoped-inheritance'
+            ? [{ ...mcp('unwanted'), environmentId: 'remote' }]
+            : []),
+          ...(params.threadId && scenario === 'duplicate-radar'
+            ? [{ ...mcp('radar'), environmentId: 'other-env' }]
+            : []),
           ...(params.threadId
             ? [mcp('radar'), ...(scenario === 'leak' ? [mcp('unwanted')] : [])]
             : []),

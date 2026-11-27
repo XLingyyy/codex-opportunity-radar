@@ -5,10 +5,9 @@ import { release, type } from 'node:os';
 import { capabilitySchema, type CapabilityReport } from '@radar/contracts';
 import {
   capabilityCheckNames,
-  codexEnv,
+  cliVersion,
   command,
   runCapabilityProbe,
-  runFile,
   type Command,
 } from '@radar/codex-backend';
 
@@ -37,15 +36,7 @@ export function unchecked(version = 'unknown', path?: string): CapabilityReport 
 }
 async function currentCli() {
   const cmd = command();
-  const { stdout } = await runFile(cmd.file, [...cmd.args, '--version'], {
-    env: codexEnv(),
-    windowsHide: true,
-    timeout: 5000,
-    maxBuffer: 4096,
-  });
-  const version = /\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/.exec(stdout)?.[1];
-  if (!version) throw new Error('无法识别 CLI 版本');
-  return { cmd, version };
+  return { cmd, version: await cliVersion(cmd) };
 }
 export class Capabilities {
   private pending?: Promise<CapabilityReport>;

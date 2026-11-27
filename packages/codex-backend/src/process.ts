@@ -73,6 +73,21 @@ export function nodeModeEnv(): Record<string, string> {
   return process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {};
 }
 export const runFile = promisify(execFile);
+export async function cliVersion(cmd: Command, cwd?: string, signal?: AbortSignal) {
+  const { stdout } = await runFile(cmd.file, [...cmd.args, '--version'], {
+    cwd,
+    signal,
+    env: codexEnv(),
+    windowsHide: true,
+    timeout: 5000,
+    maxBuffer: 4096,
+  });
+  const version = /^codex(?:-cli)?\s+(\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?)(?:\s|$)/.exec(
+    stdout.trim(),
+  )?.[1];
+  if (!version) throw new Error('无法识别 CLI 版本');
+  return version;
+}
 export async function stdioOptions(cmd: Command, cwd: string, signal: AbortSignal) {
   const { stdout } = await runFile(cmd.file, [...cmd.args, 'app-server', '--help'], {
     cwd,

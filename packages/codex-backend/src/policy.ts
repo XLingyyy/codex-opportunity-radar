@@ -24,6 +24,7 @@ export function guardThreadItems(
   method: string,
   payload: Wire,
   variant?: Binding['variant'],
+  acceptsEnvironment: (id: string) => boolean = () => false,
 ) {
   function check(item: Wire) {
     switch (item?.type) {
@@ -36,7 +37,14 @@ export function guardThreadItems(
         if (webMode(role, variant) === 'live') return;
         break;
       case 'mcpToolCall':
-        if (item.server === 'radar' && gatewayTools.includes(item.tool)) return;
+        if (
+          item.server === 'radar' &&
+          gatewayTools.includes(item.tool) &&
+          (item.environmentId === null ||
+            item.environmentId === undefined ||
+            (typeof item.environmentId === 'string' && acceptsEnvironment(item.environmentId)))
+        )
+          return;
         break;
     }
     const type = item?.type;
@@ -165,12 +173,33 @@ function mcpIsolation(before: Inventory, after: Inventory) {
   const configured = new Set([...configuredServers(before), ...configuredServers(after)]);
   const names = serverNames(before, after);
   names.delete('radar');
-  return [...names].map((name) => ({
-    name: 'mcp/' + name,
-    blocked: configured.has(name)
-      ? after.config.mcp_servers?.[name]?.enabled === false
-      : !after.servers.some((s) => s.name === name && s.runtimeStatus !== 'disabled'),
-  }));
+  return [...names].flatMap((name) => {
+    const registrations = (view: Inventory) => view.servers.filter((s) => s.name === name);
+    const old = registrations(before),
+      current = registrations(after);
+    const scopes = new Set<string | null>([...old, ...current].map((s) => s.environmentId ?? null));
+    if (!scopes.size) scopes.add(null);
+    const hasConfig = configured.has(name);
+    const configBlocked = after.config.mcp_servers?.[name]?.enabled === false;
+    return [...scopes].map((scope) => {
+      // A name-only disable proves isolation for a single legacy registration.
+      // Scoped and ambiguous registrations need individual runtime evidence.
+      const legacy = scope === null && scopes.size === 1 && old.length <= 1 && current.length <= 1;
+      const runtimeBlocked = current
+        .filter((s) => (s.environmentId ?? null) === scope)
+        .every((s) => s.runtimeStatus === 'disabled');
+      return {
+        name: 'mcp/' + name + (scope === null ? '' : '@' + scope),
+        blocked: (!hasConfig || configBlocked) && ((hasConfig && legacy) || runtimeBlocked),
+      };
+    });
+  });
+}
+function safeReviewer(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return true;
+  return Object.entries(value).every(([key, child]) =>
+    key === 'approvals_reviewer' ? child === null || child === 'user' : safeReviewer(child),
+  );
 }
 export function summarize(before: Inventory, after: Inventory): InventoryView {
   const entries = new Map<string, boolean>();
@@ -201,6 +230,7 @@ export function enforce(
   variant?: Binding['variant'],
 ) {
   const c = data.config;
+  if (!safeReviewer(c)) throw new BackendError('policy', 'Unsafe effective approvals_reviewer');
   if (
     c.features?.shell_tool !== false ||
     c.features?.view_image !== false ||
@@ -230,4 +260,5 @@ export function enforce(
     gateway.resourceTemplates.length
   )
     throw new BackendError('policy', 'Effective MCP tools differ from gateway allowlist');
+  return (gateway.environmentId ?? null) as string | null;
 }

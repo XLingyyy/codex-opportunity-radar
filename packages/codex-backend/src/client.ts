@@ -2,9 +2,7 @@ import {
   BackendError,
   classify,
   denial,
-  notification,
-  response,
-  serverRequest,
+  type Protocol,
   type Method,
   type Wire,
 } from './protocol.js';
@@ -39,8 +37,25 @@ export class AppServerClient {
     }
   >();
   private next = 0;
+  private gatewayEnvironment?: string | null;
+  private earlyEnvironment?: string;
+  private acceptsEnvironment = (id: string) => {
+    if (this.gatewayEnvironment !== undefined) return id === this.gatewayEnvironment;
+    // Resumed history may arrive before the thread-scoped inventory.
+    this.earlyEnvironment ??= id;
+    return this.earlyEnvironment === id;
+  };
+  verifyGatewayEnvironment(id: string | null) {
+    if (this.earlyEnvironment !== undefined && this.earlyEnvironment !== id) {
+      const error = new BackendError('policy_violation', 'mcpToolCall');
+      this.fail(error);
+      throw error;
+    }
+    this.gatewayEnvironment = id;
+  }
   constructor(
     cmd: Command,
+    private readonly protocol: Protocol,
     cwd: string,
     overrides: string[],
     private readonly receive: (method: string, params: Wire) => void,
@@ -123,11 +138,12 @@ export class AppServerClient {
       if (id) {
         this.send({ id: msg.id, ...denial(method) });
         this.audit({ action: 'denied', method: method.slice(0, 128) });
-        serverRequest(method, msg);
+        this.protocol.serverRequest(method, msg);
         return;
       }
-      if (this.role) guardThreadItems(this.role, method, msg.params, this.variant);
-      if (notification(method, msg)) this.receive(method, msg.params);
+      if (this.role)
+        guardThreadItems(this.role, method, msg.params, this.variant, this.acceptsEnvironment);
+      if (this.protocol.notification(method, msg)) this.receive(method, msg.params);
       else this.audit({ action: 'ignored', method: method.slice(0, 128) });
       return;
     }
@@ -142,8 +158,8 @@ export class AppServerClient {
     const p = this.pending.get(msg.id);
     if (!p) throw new Error('Unexpected response');
     if (this.role && 'result' in msg)
-      guardThreadItems(this.role, p.method, msg.result, this.variant);
-    const result = 'result' in msg ? response(p.method, msg.result) : null;
+      guardThreadItems(this.role, p.method, msg.result, this.variant, this.acceptsEnvironment);
+    const result = 'result' in msg ? this.protocol.response(p.method, msg.result) : null;
     this.pending.delete(msg.id);
     clearTimeout(p.timer);
     if (result) p.resolve(result);

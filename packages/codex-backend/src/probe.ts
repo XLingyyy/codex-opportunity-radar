@@ -27,8 +27,14 @@ import {
 import { contains, attemptDirectory } from './sandbox.js';
 import type { AppServerClient } from './client.js';
 import { AppServerBackend } from './backend.js';
-import { command, codexEnv, nodeModeEnv, runFile, type Command } from './process.js';
-import { BackendError, SandboxExecDenied, schemaDirectory, type Wire } from './protocol.js';
+import { cliVersion, command, codexEnv, nodeModeEnv, runFile, type Command } from './process.js';
+import {
+  BackendError,
+  SandboxExecDenied,
+  UnregisteredVersion,
+  protocolFor,
+  type Wire,
+} from './protocol.js';
 
 export const sol = { model: 'gpt-6.2-sol', reasoning: 'low' } as const;
 export function schemaHash(root: string) {
@@ -365,7 +371,6 @@ async function exercise(
     inherited: [],
     checks: [],
     certification: 'uncertified',
-    pinned_schema_hash: schemaHash(fileURLToPath(schemaDirectory)),
     schema_hash: null,
     enabled: { research: false, independent_review: false },
   };
@@ -379,6 +384,9 @@ async function exercise(
   try {
     const cmd = requested ?? command();
     report.cli_path = cmd.path;
+    report.cli_version = await cliVersion(cmd, dir);
+    const protocol = protocolFor(report.cli_version);
+    report.pinned_schema_hash = protocol.pinnedHash;
     const bounds = desktop ? dir : workspace;
     scratch = attemptDirectory(
       bounds,
@@ -394,16 +402,21 @@ async function exercise(
           timeout: 30000,
           maxBuffer: 1024 * 1024,
         });
-      const version = await cli(['--version']);
-      const match = /\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/.exec(version.stdout);
-      if (!match) throw new Error('Unrecognized CLI version');
-      report.cli_version = match[1]!;
       const out = join(dir, 'schema');
       mkdirSync(out);
       await cli(['app-server', 'generate-json-schema', '--out', out]);
       report.schema_hash = schemaHash(out);
       if (report.schema_hash !== report.pinned_schema_hash) throw new Error('Schema hash mismatch');
-      set('schema', 'pass', '实际生成的完整 JSON schema 与固定绑定一致');
+      if (schemaHash(fileURLToPath(protocol.schemaDirectory)) !== protocol.pinnedHash)
+        throw new Error('Bundled schema hash mismatch');
+      set(
+        'schema',
+        'pass',
+        'CLI ' +
+          protocol.version +
+          ' 的完整 JSON schema 与固定绑定一致，SHA-256 ' +
+          protocol.pinnedHash,
+      );
     }
     phase = 'inventory';
     const nonce = randomUUID();
@@ -441,6 +454,7 @@ async function exercise(
     const items: Wire[] = [];
     backend = new AppServerBackend({
       command: cmd,
+      probeCliVersion: protocol.version,
       workspace: scratch.path,
       workspaceRoot: desktop ? scratch.path : workspace,
       turnTimeoutMs: 90000,
@@ -566,6 +580,7 @@ async function exercise(
         variant: 'd2',
       };
       const offline = new AppServerBackend({
+        probeCliVersion: protocol.version,
         workspace: scratch.path,
         workspaceRoot: desktop ? scratch.path : workspace,
         command: cmd,
@@ -594,6 +609,13 @@ async function exercise(
           ? e.message.slice(0, 240)
           : 'CLI command failed (exit ' + String((e as NodeJS.ErrnoException).code) + ')';
     set(phase, 'fail', phase + ' / ' + detail);
+    if (e instanceof UnregisteredVersion && phase === 'schema')
+      checks.set('schema', {
+        name: 'schema',
+        result: 'fail',
+        observation: e.message,
+        impact: '需要为该版本生成并审查协议绑定',
+      });
   } finally {
     try {
       if (attempt) await backend!.dispose(attempt);

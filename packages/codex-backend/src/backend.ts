@@ -17,8 +17,8 @@ import {
   type StageState,
 } from '@radar/contracts';
 import { AppServerClient, type Audit } from './client.js';
-import { command, nodeModeEnv, stdioOptions, type Command } from './process.js';
-import { BackendError, classify, type Wire } from './protocol.js';
+import { cliVersion, command, nodeModeEnv, stdioOptions, type Command } from './process.js';
+import { BackendError, classify, protocolFor, type Wire } from './protocol.js';
 import {
   enforce,
   gatewayPath,
@@ -54,6 +54,8 @@ export interface BackendOptions {
   onInventory?: (view: InventoryView) => void;
   onPolicyVerified?: (client: AppServerClient, cwd: string) => Promise<void> | void;
   report?: CapabilityReport;
+  // The probe has a verified schema before it has a completed capability report.
+  probeCliVersion?: string;
   // Only the local probe observes command output and canary strings.
   observeItem?: (item: Wire) => void;
 }
@@ -68,7 +70,7 @@ class Session {
   forced = false;
   continued = false;
   readonly controller = new AbortController();
-  discovery?: Promise<string[]>;
+  discovery?: Promise<unknown>;
   early: { method: string; params: Wire }[] = [];
   timer?: NodeJS.Timeout;
   constructor(
@@ -174,7 +176,7 @@ export class AppServerBackend implements CodexBackend {
     );
     const cwd = s.directory.path;
     this.sessions.set(binding.attempt_id, s);
-    let isolation: string[] = [];
+    let isolation: string[] | undefined;
     const fail = (e: BackendError) => {
       if (e.kind === 'policy_violation') s.violation = e.message;
       s.emit('TurnFailed', {
@@ -184,15 +186,55 @@ export class AppServerBackend implements CodexBackend {
       void s.client.stop().catch(() => {});
       if (s.violation) writeFileSync(marker, s.violation, { mode: 0o600 });
     };
-    const connect = (overrides: string[]) => {
+    let expectedVersion = report?.cli_version ?? this.options.probeCliVersion;
+    let gatewayEnvironment: string | null | undefined;
+    const pendingRegistrations: Wire[] = [];
+    const checkRegistration = (params: Wire) => {
+      if (params.name !== 'radar' || (params.environmentId ?? null) !== gatewayEnvironment)
+        throw new BackendError('policy_violation', 'MCP registration changed after thread start');
+    };
+    const connect = async (overrides: string[]) => {
+      const identifying = cliVersion(cmd, cwd, s.controller.signal);
+      s.discovery = identifying;
+      const version = await identifying;
+      if ((report || expectedVersion !== undefined) && version !== expectedVersion)
+        throw new BackendError(
+          'policy',
+          'CLI version differs from capability check: expected ' +
+            expectedVersion +
+            ', found ' +
+            version,
+        );
+      const protocol = protocolFor(version);
+      expectedVersion = version;
+      if (!isolation) {
+        const discovery = stdioOptions(cmd, cwd, s.controller.signal);
+        s.discovery = discovery;
+        isolation = await discovery;
+      }
       if (s.forced) throw new BackendError('crash', 'Attempt already stopped');
       const receipt = this.options.receiptPath?.(binding);
       s.client = new AppServerClient(
         cmd,
+        protocol,
         cwd,
         [...isolation, ...overrides],
         (method, params) => {
           if (s.terminal) return;
+          if (
+            method === 'mcpServer/startupStatus/updated' &&
+            s.attempt.thread_id &&
+            (!params.threadId || params.threadId === s.attempt.thread_id) &&
+            (params.status === 'starting' || params.status === 'ready')
+          ) {
+            if (gatewayEnvironment !== undefined) checkRegistration(params);
+            else {
+              if (pendingRegistrations.length >= 512)
+                throw new BackendError('protocol', 'Too many registration updates');
+              pendingRegistrations.push(params);
+            }
+            return;
+          }
           if (
             ![
               'turn/started',
@@ -225,8 +267,6 @@ export class AppServerBackend implements CodexBackend {
       return s.client.initialize();
     };
     try {
-      s.discovery = stdioOptions(cmd, cwd, s.controller.signal);
-      isolation = await s.discovery;
       const base = restrictions(
         binding.role,
         profile.model,
@@ -297,8 +337,10 @@ export class AppServerBackend implements CodexBackend {
             ephemeral: input.ephemeral ?? false,
           });
       if (
+        (!previous && reply.thread.cliVersion !== expectedVersion) ||
         reply.model !== profile.model ||
         reply.approvalPolicy !== 'never' ||
+        reply.approvalsReviewer !== 'user' ||
         reply.sandbox.type !== 'readOnly' ||
         reply.sandbox.networkAccess === true ||
         resolve(reply.cwd) !== cwd ||
@@ -309,7 +351,17 @@ export class AppServerBackend implements CodexBackend {
       s.attempt.thread_id = reply.thread.id;
       const after = await inventory(s.client, cwd, reply.thread.id);
       this.options.onInventory?.(summarize(before, after));
-      enforce(before, after, binding.role, profile.model, profile.reasoning, binding.variant);
+      gatewayEnvironment = enforce(
+        before,
+        after,
+        binding.role,
+        profile.model,
+        profile.reasoning,
+        binding.variant,
+      );
+      s.client.verifyGatewayEnvironment(gatewayEnvironment);
+      pendingRegistrations.forEach(checkRegistration);
+      pendingRegistrations.length = 0;
       if (inventoryOnly) {
         // A probe can establish the first D2 verdict without authorizing a D2 turn.
         await this.dispose(s.attempt);
@@ -343,6 +395,7 @@ export class AppServerBackend implements CodexBackend {
       if (s.cancelRequested && !s.terminal) await this.cancel(s.attempt);
       return s.attempt;
     } catch (e) {
+      if (e instanceof BackendError && e.kind === 'policy_violation' && !s.violation) fail(e);
       clearTimeout(s.timer);
       await s.client?.stop();
       s.directory.close();

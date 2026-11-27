@@ -7,6 +7,7 @@ const launcher = new CodexWorkerLauncher({
   command: { file: process.execPath, path: file, args: [file, 'stubborn'] },
   endpoint: () => 'synthetic',
   report: {
+    cli_version: process.env.RADAR_FAKE_CLI_VERSION ?? '0.169.1',
     enabled: { research: true },
     checks: ['schema', 'inventory', 'turn', 'tool_surface', 'submit', 'search'].map((name) => ({
       name,
