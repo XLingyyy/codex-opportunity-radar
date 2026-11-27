@@ -280,7 +280,16 @@ const profile = z.strictObject({
   model: label,
   reasoning: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
 });
+export const marketPreferenceSchema = z.strictObject({
+  region: label.nullable(),
+  currency: label.nullable(),
+  language: label.nullable(),
+  platforms: z.array(label).max(12),
+  notes: note.nullable(),
+});
+export type MarketPreference = z.infer<typeof marketPreferenceSchema>;
 const options = {
+  market: marketPreferenceSchema.nullable().optional(),
   surfers: positive.max(64),
   targets: coverage,
   max_rounds: positive.default(3),

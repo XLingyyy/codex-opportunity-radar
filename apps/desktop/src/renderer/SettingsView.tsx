@@ -13,20 +13,23 @@ import {
   Globe,
   Info,
   Layers,
+  MapPin,
   Network,
   Search,
   ShieldCheck,
   SquareTerminal,
   AppWindow,
 } from 'lucide-react';
-import type { CapabilityReport, RadarApi } from '@radar/contracts';
+import type { CapabilityReport, MarketPreference, RadarApi, WorkspaceInfo } from '@radar/contracts';
+import { MarketSettings } from './Market';
 import { PROBE_NAMES, PROBE_RESULT, formatClock } from './labels';
 import { Logo } from './Sidebar';
 import { Card, Chip, Empty, Notice } from './ui';
 
-export type SettingsSection = 'workspace' | 'models' | 'capabilities' | 'about';
+export type SettingsSection = 'workspace' | 'market' | 'models' | 'capabilities' | 'about';
 const SECTIONS: { id: SettingsSection; label: string; icon: typeof Layers }[] = [
   { id: 'workspace', label: '工作区', icon: Layers },
+  { id: 'market', label: '调研偏好', icon: MapPin },
   { id: 'models', label: '模型配置', icon: Box },
   { id: 'capabilities', label: '能力与权限', icon: ShieldCheck },
   { id: 'about', label: '关于', icon: Info },
@@ -111,6 +114,64 @@ function groupInherited(items: CapabilityReport['inherited']) {
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
   return [...groups];
+}
+
+function WorkspaceSection({ api, mock }: { api: RadarApi; mock: boolean }) {
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  useEffect(() => {
+    api.getWorkspace().then(setWorkspace, () => setWorkspace(null));
+  }, [api]);
+  return (
+    <div className="stack">
+      <div className="page-head">
+        <h1>工作区</h1>
+        <p>工作区保存你的机会档案、事件和决策记录，与应用本身分开存放。</p>
+      </div>
+      <Card>
+        <p>
+          当前工作区：{workspace?.name ?? '—'}
+          {mock ? '（合成演示数据）' : ''}
+        </p>
+        {workspace && (
+          <p className="hint mono" style={{ marginTop: 6 }}>
+            {workspace.display_path}
+          </p>
+        )}
+        <p className="hint" style={{ marginTop: 6 }}>
+          切换、打开或新建工作区：使用左上角的工作区下拉框。
+        </p>
+      </Card>
+    </div>
+  );
+}
+
+function MarketSection({ api }: { api: RadarApi }) {
+  const [initial, setInitial] = useState<MarketPreference | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api.getMarketPreference().then(setInitial, (e: unknown) => {
+      setError(e instanceof Error ? e.message : String(e));
+      setInitial(null);
+    });
+  }, [api]);
+  return (
+    <div className="stack">
+      <div className="page-head">
+        <h1>调研偏好</h1>
+        <p>
+          设定这个工作区默认的目标市场。冲浪员会优先在目标地区和指定平台检索；地区以外的来源只作为对照，不算作买方证据。新建运行时可以临时更改。
+        </p>
+      </div>
+      {error && <Notice tone="red">{error}</Notice>}
+      <Card>
+        {initial === undefined ? (
+          <Empty>加载中…</Empty>
+        ) : (
+          <MarketSettings initial={initial} onSave={(p) => api.setMarketPreference(p)} />
+        )}
+      </Card>
+    </div>
+  );
 }
 
 function Capabilities({ api }: { api: RadarApi }) {
@@ -289,21 +350,8 @@ export function SettingsView({
   mock: boolean;
 }) {
   if (section === 'capabilities') return <Capabilities api={api} />;
-  if (section === 'workspace')
-    return (
-      <div className="stack">
-        <div className="page-head">
-          <h1>工作区</h1>
-          <p>工作区保存你的机会档案、事件和账本，不会进入应用仓库。</p>
-        </div>
-        <Card>
-          <p>当前工作区：我的工作区{mock ? '（合成演示数据）' : ''}</p>
-          <p className="hint" style={{ marginTop: 6 }}>
-            打开、新建和切换工作区将在桌面外壳接入后提供。
-          </p>
-        </Card>
-      </div>
-    );
+  if (section === 'workspace') return <WorkspaceSection api={api} mock={mock} />;
+  if (section === 'market') return <MarketSection api={api} />;
   if (section === 'models')
     return (
       <div className="stack">

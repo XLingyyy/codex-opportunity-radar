@@ -52,12 +52,14 @@ export function CardTab({
   run,
   title,
   canApprove,
+  currentDecision,
   onDecision,
   onTab,
 }: {
   run: Run;
   title: string;
   canApprove: boolean;
+  currentDecision: 'approve' | 'pause' | 'abandon' | null;
   onDecision: (a: 'approve' | 'pause' | 'abandon') => void;
   onTab: (t: TabId) => void;
 }) {
@@ -125,16 +127,32 @@ export function CardTab({
             落地方案：尚未生成
           </span>
         )}
-        <button className="btn" onClick={() => onDecision('pause')}>
+        <button
+          className="btn"
+          disabled={currentDecision === 'pause'}
+          title={currentDecision === 'pause' ? '已登记为暂停' : undefined}
+          onClick={() => onDecision('pause')}
+        >
           暂停
         </button>
-        <button className="btn" onClick={() => onDecision('abandon')}>
+        <button
+          className="btn"
+          disabled={currentDecision === 'abandon'}
+          title={currentDecision === 'abandon' ? '已登记为放弃' : undefined}
+          onClick={() => onDecision('abandon')}
+        >
           放弃
         </button>
         <button
           className="btn btn-primary"
-          disabled={!canApprove}
-          title={canApprove ? undefined : '流水线走到“决策”阶段后才能批准'}
+          disabled={!canApprove || currentDecision === 'approve'}
+          title={
+            currentDecision === 'approve'
+              ? '已登记为批准'
+              : canApprove
+                ? undefined
+                : '最近一次运行走到“决策”阶段后才能批准'
+          }
           onClick={() => onDecision('approve')}
         >
           批准试验…

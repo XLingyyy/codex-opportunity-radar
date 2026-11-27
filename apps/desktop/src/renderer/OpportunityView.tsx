@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, CircleHelp, CirclePause, CircleX, RefreshCw } from 'lucide-react';
 import type { ManualTaskView, OpportunityDetail, RadarApi, Run } from '@radar/contracts';
 import { ROLE_LABELS, STAGES, formatClock, type StageId } from './labels';
+import { marketSummary } from './Market';
 import { Chip, Dialog, Empty, Notice } from './ui';
 import { OverviewTab } from './tabs/Overview';
 import { SurfTab } from './tabs/Surf';
@@ -120,6 +121,7 @@ export function OpportunityView({
       setDecision(null);
       setReason('');
       setDetail(await api.getOpportunity(opportunityId));
+      await loadRun();
       await onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -128,7 +130,11 @@ export function OpportunityView({
     }
   }
 
-  const canApprove = run?.state === 'awaiting-decision';
+  // Approval follows the opportunity's latest run, whichever run is being viewed.
+  const latestRun = detail.runs.find((r) => r.run_id === opportunity.latest_run_id);
+  const decisionStage = latestRun?.stages['awaiting-decision'];
+  const canApprove = decisionStage === 'running' || decisionStage === 'completed';
+  const latestDecision = detail.decisions.at(-1);
 
   return (
     <div>
@@ -136,22 +142,38 @@ export function OpportunityView({
         <h1>{opportunity.title}</h1>
         <span className="op-code">{opportunity.short_code}</span>
         <div className="actions">
-          <button
-            className="btn"
-            disabled={!canApprove}
-            title={canApprove ? undefined : '流水线走到“决策”阶段后才能批准'}
-            onClick={() => setDecision('approve')}
-          >
-            批准
-          </button>
-          <button className="btn" onClick={() => setDecision('pause')}>
-            暂停
-          </button>
-          <button className="btn" onClick={() => setDecision('abandon')}>
-            放弃
-          </button>
+          {(['approve', 'pause', 'abandon'] as const).map((action) => {
+            const current = latestDecision?.action === action;
+            const blocked = action === 'approve' && !canApprove;
+            return (
+              <button
+                key={action}
+                className="btn"
+                disabled={current || blocked}
+                title={
+                  current
+                    ? `已登记为${ACTION_LABEL[action]}`
+                    : blocked
+                      ? '最近一次运行走到“决策”阶段后才能批准'
+                      : undefined
+                }
+                onClick={() => setDecision(action)}
+              >
+                {ACTION_LABEL[action]}
+              </button>
+            );
+          })}
         </div>
       </header>
+      {latestDecision && (
+        <div className="decision-banner">
+          <Chip tone={DECISION_TONE[latestDecision.action]}>
+            {DECISION_STATUS[latestDecision.action]}
+          </Chip>
+          <span className="secondary">登记于 {formatClock(latestDecision.recorded_at)}</span>
+          {latestDecision.reason && <span className="secondary">· {latestDecision.reason}</span>}
+        </div>
+      )}
 
       {run ? (
         <>
@@ -206,6 +228,7 @@ export function OpportunityView({
                 run={run}
                 title={opportunity.title}
                 canApprove={canApprove}
+                currentDecision={latestDecision?.action ?? null}
                 onDecision={setDecision}
                 onTab={setTab}
               />
@@ -218,14 +241,7 @@ export function OpportunityView({
         <Empty>这个机会还没有运行记录。点击左下角“深挖运行”开始第一轮调研。</Empty>
       )}
 
-      {detail.decisions.length > 0 && (
-        <p className="hint" style={{ marginTop: 14 }}>
-          已登记决策：
-          {detail.decisions
-            .map((d) => ({ approve: '批准', pause: '暂停', abandon: '放弃' })[d.action])
-            .join('、')}
-        </p>
-      )}
+      {detail.decisions.length > 0 && <DecisionHistory decisions={detail.decisions} />}
 
       {decision && (
         <Dialog
@@ -288,6 +304,36 @@ const STATE_TEXT: Record<string, string> = {
   cancelled: '已取消',
   skipped: '已跳过',
 };
+
+const ACTION_LABEL = { approve: '批准', pause: '暂停', abandon: '放弃' } as const;
+const DECISION_STATUS = { approve: '已批准试验', pause: '已暂停', abandon: '已放弃' } as const;
+const DECISION_TONE = { approve: 'green', pause: 'gray', abandon: 'red' } as const;
+
+/** Full history, oldest first; consecutive repeats (recorded before T05f) are folded. */
+function DecisionHistory({ decisions }: { decisions: OpportunityDetail['decisions'] }) {
+  const rows: { first: (typeof decisions)[number]; count: number }[] = [];
+  for (const d of decisions) {
+    const last = rows.at(-1);
+    if (last && last.first.action === d.action && (last.first.reason ?? '') === (d.reason ?? ''))
+      last.count++;
+    else rows.push({ first: d, count: 1 });
+  }
+  return (
+    <section className="decision-history">
+      <h4>决策记录</h4>
+      <ul>
+        {rows.map(({ first, count }) => (
+          <li key={first.event_id}>
+            <span className="mono">{formatClock(first.recorded_at)}</span>
+            <span>{ACTION_LABEL[first.action]}</span>
+            {count > 1 && <span className="muted">（连续登记 {count} 次）</span>}
+            {first.reason && <span className="secondary">{first.reason}</span>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 function FailedStage({
   api,
@@ -432,6 +478,9 @@ function RunInfo({
       </span>
       <span className="bullet">{run.config.mode === 'deep_dive' ? '深挖模式' : '发现模式'}</span>
       <span className="bullet">开始于 {formatClock(run.started_at)}</span>
+      <span className="bullet" title="本次运行固定使用的调研偏好">
+        市场：{marketSummary(run.config.market)}
+      </span>
       <span className="bullet">冲浪员 {run.config.surfers}</span>
       <span className="bullet">并发 {run.config.concurrency}</span>
     </div>

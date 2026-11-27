@@ -9,6 +9,8 @@ async function request<T>(channel: C, ...args: unknown[]): Promise<T> {
 }
 const api: RadarApi = {
   getWorkspace: (...args) => request(C.getWorkspace, ...args),
+  getMarketPreference: (...args) => request(C.getMarketPreference, ...args),
+  setMarketPreference: (...args) => request(C.setMarketPreference, ...args),
   listRecentWorkspaces: (...args) => request(C.listRecentWorkspaces, ...args),
   openWorkspace: (...args) => request(C.openWorkspace, ...args),
   createWorkspace: (...args) => request(C.createWorkspace, ...args),

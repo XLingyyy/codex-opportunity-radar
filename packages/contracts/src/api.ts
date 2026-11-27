@@ -20,7 +20,7 @@ import {
   timestamp,
   uuid,
 } from './domain.js';
-import type { Binding, Envelope, RunConfig, StageState } from './domain.js';
+import type { Binding, Envelope, MarketPreference, RunConfig, StageState } from './domain.js';
 
 export const opportunitySchema = opportunityIdentity.extend({
   title: label,
@@ -235,11 +235,16 @@ export type ManualTaskView = ManualTask & {
   confirmation: 'human_confirmed' | null;
 };
 export type Decision = z.infer<typeof decisionSchema>;
+export const recordedDecisionSchema = decisionSchema.extend({
+  event_id: uuid,
+  recorded_at: timestamp,
+});
+export type RecordedDecision = z.infer<typeof recordedDecisionSchema>;
 export type CapabilityReport = z.infer<typeof capabilitySchema>;
 export interface OpportunityDetail {
   opportunity: Opportunity;
   runs: Run[];
-  decisions: Decision[];
+  decisions: RecordedDecision[];
 }
 export const workspaceInfoSchema = z.strictObject({
   workspace_id: id,
@@ -255,6 +260,8 @@ export const externalUrlSchema = z.url({ protocol: /^https?$/ });
 export type WorkspaceInfo = z.infer<typeof workspaceInfoSchema>;
 export interface RadarApi {
   getWorkspace(): Promise<WorkspaceInfo | null>;
+  getMarketPreference(): Promise<MarketPreference | null>;
+  setMarketPreference(preference: MarketPreference | null): Promise<MarketPreference | null>;
   listRecentWorkspaces(): Promise<WorkspaceInfo[]>;
   openWorkspace(input: z.infer<typeof openWorkspaceSchema>): Promise<WorkspaceInfo | null>;
   createWorkspace(): Promise<WorkspaceInfo | null>;

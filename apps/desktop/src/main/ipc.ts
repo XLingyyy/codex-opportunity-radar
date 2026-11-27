@@ -9,6 +9,8 @@ import {
   externalUrlSchema,
   id,
   materialSchema,
+  marketPreferenceSchema,
+  recordedDecisionSchema,
   openWorkspaceSchema,
   opportunitySchema,
   runConfigSchema,
@@ -71,6 +73,11 @@ export function registerIpc(
     run = z.tuple([id]),
     space = workspaceInfoSchema.nullable();
   handle(C.getWorkspace, none, space, () => api.getWorkspace());
+  const market = marketPreferenceSchema.nullable();
+  handle(C.getMarketPreference, none, market, () => api.getMarketPreference());
+  handle(C.setMarketPreference, z.tuple([market]), market, (_, preference) =>
+    api.setMarketPreference(preference),
+  );
   handle(C.listRecentWorkspaces, none, z.array(workspaceInfoSchema).max(10), () =>
     api.listRecentWorkspaces(),
   );
@@ -90,7 +97,7 @@ export function registerIpc(
       .strictObject({
         opportunity: opportunitySchema,
         runs: z.array(runSchema),
-        decisions: z.array(decisionSchema),
+        decisions: z.array(recordedDecisionSchema),
       })
       .nullable(),
     (_, id) => api.getOpportunity(id),

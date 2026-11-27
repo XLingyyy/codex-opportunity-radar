@@ -60,17 +60,91 @@ it('accepts redacted human material once and registers decisions as plain events
   await expect(api.submitMaterial(material)).rejects.toThrow();
   const [opp] = await api.listOpportunities();
   const before = await api.getRun(workbenchRunId);
-  for (const action of ['approve', 'pause', 'abandon'] as const) {
+  await expect(
+    api.recordDecision({ opportunity_id: opp!.opportunity_id, action: 'approve' }),
+  ).rejects.toThrow('尚未到达待决策');
+  for (const action of ['pause', 'abandon'] as const) {
     expect(
       await api.recordDecision({ opportunity_id: opp!.opportunity_id, action }),
     ).toHaveProperty('event_id');
   }
   expect((await api.getRun(workbenchRunId))?.state).toEqual(before?.state);
   expect((await api.getOpportunity(opp!.opportunity_id))?.decisions.map((d) => d.action)).toEqual([
-    'approve',
     'pause',
     'abandon',
   ]);
+});
+it('uses only the latest run for approval and the latest action for duplicate detection', async () => {
+  const api = createMockApi();
+  const opportunities = await api.listOpportunities();
+  const { opportunity_id, latest_run_id } = opportunities.find((o) => o.status === '待决策')!;
+  const record = (action: 'approve' | 'pause' | 'abandon', reason?: string) =>
+    api.recordDecision({ opportunity_id, action, reason });
+  const receipts = [];
+  for (const [action, label, status] of [
+    ['abandon', '放弃', '已放弃'],
+    ['approve', '批准', '已批准试验'],
+    ['pause', '暂停', '已暂停'],
+    ['approve', '批准', '已批准试验'],
+  ] as const) {
+    receipts.push((await record(action)).event_id);
+    await expect(record(action, '原因有变')).rejects.toThrow('已登记为' + label);
+    const detail = (await api.getOpportunity(opportunity_id))!;
+    expect(detail.decisions.map((d) => d.event_id)).toEqual(receipts);
+    expect(detail.decisions.at(-1)).toMatchObject({
+      action,
+      recorded_at: detail.opportunity.updated_at,
+    });
+    expect(
+      (await api.listOpportunities()).find((o) => o.opportunity_id === opportunity_id)?.status,
+    ).toBe(status);
+    expect(await api.getRun(latest_run_id!)).toMatchObject({
+      state: 'completed',
+      stages: { 'awaiting-decision': 'completed' },
+    });
+  }
+  const { updated_at } = (await api.getOpportunity(opportunity_id))!.opportunity;
+  const next = await api.createRun({ ...defaultConfig(), mode: 'deep_dive', opportunity_id });
+  expect((await api.getOpportunity(opportunity_id))?.opportunity).toMatchObject({
+    latest_run_id: next.run_id,
+    status: '已批准试验',
+    updated_at,
+  });
+  await record('pause');
+  await expect(record('approve')).rejects.toThrow('尚未到达待决策');
+  expect((await api.getRun(next.run_id))?.state).toBe('planned');
+  const empty = opportunities.find((o) => o.latest_run_id === null)!;
+  await expect(
+    api.recordDecision({ opportunity_id: empty.opportunity_id, action: 'approve' }),
+  ).rejects.toThrow('尚未到达待决策');
+  await api.recordDecision({ opportunity_id: empty.opportunity_id, action: 'abandon' });
+});
+it('isolates market defaults by workspace and snapshots omitted, explicit and null markets', async () => {
+  const api = createMockApi();
+  const first = (await api.getWorkspace())!;
+  const config = defaultConfig();
+  const preference = {
+    region: '合成地区',
+    currency: null,
+    language: null,
+    platforms: ['合成平台'],
+    notes: null,
+  };
+  expect(await api.getMarketPreference()).toBeNull();
+  expect((await api.createRun(config)).config.market).toBeNull();
+  await api.setMarketPreference(preference);
+  const inherited = await api.createRun(config);
+  expect(inherited.config.market).toEqual(preference);
+  expect((await api.createRun({ ...config, market: null })).config.market).toBeNull();
+  const override = { ...preference, platforms: [] };
+  expect((await api.createRun({ ...config, market: override })).config.market).toEqual(override);
+  await api.createWorkspace();
+  expect(await api.getMarketPreference()).toBeNull();
+  await api.openWorkspace({ kind: 'recent', workspace_id: first.workspace_id });
+  expect(await api.getMarketPreference()).toEqual(preference);
+  expect(await api.setMarketPreference(null)).toBeNull();
+  expect(await api.getMarketPreference()).toBeNull();
+  expect((await api.getRun(inherited.run_id))?.config.market).toEqual(preference);
 });
 it('plays one shared timeline, stops on last unsubscribe and resumes without duplicate steps', async () => {
   vi.useFakeTimers();

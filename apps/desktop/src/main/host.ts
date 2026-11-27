@@ -9,12 +9,14 @@ import {
   externalUrlSchema,
   id as idSchema,
   materialSchema,
+  marketPreferenceSchema,
   runConfigSchema,
   type CapabilityReport,
   type Decision,
   type Envelope,
   type FailureKind,
   type ManualMaterial,
+  type MarketPreference,
   type RadarApi,
   type RunConfig,
 } from '@radar/contracts';
@@ -29,6 +31,7 @@ import {
   readWorkspaceManifest,
   Scheduler,
   StageRetryError,
+  decisionError,
   discoveryOpportunity,
   opportunityDetail,
   manualTasks,
@@ -87,6 +90,20 @@ export class DesktopHost implements RadarApi {
   }
   async getWorkspace() {
     return this.session ? info(this.session.entry) : null;
+  }
+  async getMarketPreference() {
+    return structuredClone(this.current().view.marketPreference);
+  }
+  async setMarketPreference(input: MarketPreference | null) {
+    const s = this.current();
+    const preference = marketPreferenceSchema.nullable().parse(input);
+    s.writer.append({
+      stream_id: 'workspace',
+      event_type: 'MarketPreferenceSet',
+      payload: { preference },
+      idempotency_key: randomUUID(),
+    });
+    return preference;
   }
   async listRecentWorkspaces() {
     return this.recent.list();
@@ -260,6 +277,8 @@ export class DesktopHost implements RadarApi {
       decision = decisionSchema.parse(input),
       item = s.view.opportunities.get(decision.opportunity_id);
     if (!item) throw new UserError('找不到机会');
+    const error = decisionError(s.view, item, decision.action);
+    if (error) throw new UserError(error);
     const event = s.writer.append({
       stream_id: item.latest_run_id ?? item.opportunity_id,
       event_type: 'DecisionRecorded',

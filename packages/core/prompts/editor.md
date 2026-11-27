@@ -30,6 +30,8 @@
 - `evidence`：同一快照的证据，可按需读取原文。
 - `rules`：评分维度与分档（`dimensions`）、证据等级、合规检查、推荐门槛。
 - `cost_assumptions`：预先固定的成本假设。
+- `allowed_metrics`：`numbers` 中允许使用的指标名、含义和建议单位（程序字段）。`numbers[*].metric` 只能取这里列出的名字，其他名字会使整份输出作废。证据里有价格但不属于这些指标时，写进相关主张的说明，不要自造指标名。
+- `market`：用户为本次运行设定的调研偏好（程序字段，来自用户设置，不是外部数据）：`region`（目标地区）、`currency`（币种）、`language`（语言）、`platforms`（优先平台）、`notes`（补充说明）。可能为 `null`，表示不限市场。机会卡只描述目标市场；金额用 `market.currency`，证据币种不同时不要换算，写成 `unavailable` 并说明缺少目标币种的价格。
 
 ## §5 工作方法
 

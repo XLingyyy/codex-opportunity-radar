@@ -4,6 +4,7 @@ import {
   type WorkspaceInfo,
   decisionSchema,
   materialSchema,
+  marketPreferenceSchema,
   runConfigSchema,
   type Envelope,
   type EventName,
@@ -11,6 +12,7 @@ import {
 } from '@radar/contracts';
 import {
   emptyProjection,
+  decisionError,
   mustGet,
   project,
   opportunityDetail,
@@ -112,6 +114,14 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     async getWorkspace() {
       return { ...current };
     },
+    async getMarketPreference() {
+      return structuredClone(view.marketPreference);
+    },
+    async setMarketPreference(input) {
+      const preference = marketPreferenceSchema.nullable().parse(input);
+      emit('workspace', 'MarketPreferenceSet', { preference });
+      return preference;
+    },
     async listRecentWorkspaces() {
       return structuredClone(recent);
     },
@@ -152,6 +162,7 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     },
     async createRun(input) {
       const config = runConfigSchema.parse(input);
+      if (config.market === undefined) config.market = view.marketPreference;
       if (config.mode === 'deep_dive') mustGet(view.opportunities, config.opportunity_id);
       if (config.mode === 'discovery') {
         const item = discoveryOpportunity(view, config.topic);
@@ -206,6 +217,8 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     async recordDecision(input) {
       const decision = decisionSchema.parse(input);
       const opportunity = mustGet(view.opportunities, decision.opportunity_id);
+      const error = decisionError(view, opportunity, decision.action);
+      if (error) throw new Error(error);
       return {
         event_id: emit(
           opportunity.latest_run_id ?? opportunity.opportunity_id,

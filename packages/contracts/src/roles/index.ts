@@ -168,14 +168,39 @@ export const reviewerOutputSchema = object({
   risk_signals: list(risk),
 });
 const statement = object({ statement: note, claims: refs });
-export const editorMetrics = [
-  'observed_price',
-  'reachable_demand',
-  'delivery_capacity',
-  'reachable_orders',
-  'paid_conversion_rate',
-  'delivery_minutes_per_order',
+export const allowedEditorMetrics = [
+  {
+    metric: 'observed_price',
+    meaning: '证据中直接出现的单价',
+    unit_hint: '注明币种和计价单位，如分 / 次',
+  },
+  {
+    metric: 'reachable_demand',
+    meaning: '观察期内通过指定渠道可触达的订单需求量',
+    unit_hint: '单 / 观察期',
+  },
+  {
+    metric: 'delivery_capacity',
+    meaning: '观察期内按可用工时能够交付的订单数量',
+    unit_hint: '单 / 观察期',
+  },
+  {
+    metric: 'reachable_orders',
+    meaning: '同时受可触达需求和交付能力限制的订单数量',
+    unit_hint: '单 / 观察期',
+  },
+  {
+    metric: 'paid_conversion_rate',
+    meaning: '符合条件的已完成试验中实际付费的比例；整理阶段只能标记为不可用',
+    unit_hint: '百分比',
+  },
+  {
+    metric: 'delivery_minutes_per_order',
+    meaning: '交付一笔订单所需的时间',
+    unit_hint: '分钟 / 单',
+  },
 ];
+export const editorMetrics = allowedEditorMetrics.map(({ metric }) => metric);
 export const editorCardSchema = object({
   summary: note,
   payer: statement,

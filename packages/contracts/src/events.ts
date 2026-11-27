@@ -6,6 +6,7 @@ import {
   coverage,
   id,
   label,
+  marketPreferenceSchema,
   note,
   proposalSchema,
   refs,
@@ -44,6 +45,7 @@ export const gapSubmission = z.strictObject({
 export const finishSubmission = z.strictObject({ reason: note, evidence_refs: refs });
 export const eventPayloads = {
   ...scheduleEvents,
+  MarketPreferenceSet: z.strictObject({ preference: marketPreferenceSchema.nullable() }),
   OpportunityRegistered: opportunitySchema,
   RunCreated: runSchema,
   StageChanged: z.strictObject({

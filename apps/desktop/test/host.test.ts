@@ -11,6 +11,7 @@ import {
 import { resolve, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { defaultConfig, fixtureEvents } from '@radar/mock-api';
+import { eventPayloads } from '@radar/contracts';
 import { WorkspaceWriter } from '@radar/core';
 import { BackendError, capabilityGates } from '@radar/codex-backend';
 import { binding } from '../../../packages/gateway/test/support.js';
@@ -197,7 +198,7 @@ it('validates pending redacted material, records decisions and only logs IDs and
   writer.close();
   await host.openWorkspace(dialog);
   const [task] = await host.listManualTasks();
-  const [item] = await host.listOpportunities();
+  const item = (await host.listOpportunities()).find((o) => o.status === '待决策')!;
   const input = {
     task_id: task!.task_id,
     observed_at: new Date().toISOString(),
@@ -225,6 +226,107 @@ it('validates pending redacted material, records decisions and only logs IDs and
   expect(external).not.toHaveBeenCalled();
   await host.openExternal('https://example.org');
   expect(external).toHaveBeenCalledTimes(1);
+});
+it('replays repeated historical decisions and appends only a change of action', async () => {
+  const writer = WorkspaceWriter.open(path!);
+  const fixture = fixtureEvents();
+  for (const e of fixture) writer.append(e);
+  const ready = fixture
+    .filter((e) => e.event_type === 'RunCreated')
+    .map((e) => eventPayloads.RunCreated.parse(e.payload))
+    .find((run) => run.state === 'awaiting-decision')!;
+  const opportunity_id = ready.config.opportunity_id!;
+  const payload = { opportunity_id, action: 'abandon' as const };
+  const prior = Array.from({ length: 4 }, (_, i) =>
+    writer.append({
+      stream_id: ready.run_id,
+      event_type: 'DecisionRecorded',
+      payload,
+      idempotency_key: 'legacy-' + i,
+    }),
+  );
+  writer.close();
+  await host.openWorkspace(dialog);
+  const before = (await host.getOpportunity(opportunity_id))!;
+  expect(before.decisions).toEqual(
+    prior.map(({ event_id, recorded_at }) => ({ ...payload, event_id, recorded_at })),
+  );
+  expect(before.opportunity).toMatchObject({
+    status: '已放弃',
+    updated_at: prior.at(-1)!.recorded_at,
+  });
+  expect(before.runs[0]).toMatchObject({
+    state: 'completed',
+    stages: { 'awaiting-decision': 'completed' },
+  });
+  await expect(host.recordDecision(payload)).rejects.toThrow('已登记为放弃');
+  const attempts = await Promise.allSettled(
+    [1, 2].map(() => host.recordDecision({ opportunity_id, action: 'approve' })),
+  );
+  expect(attempts.map((attempt) => attempt.status)).toEqual(['fulfilled', 'rejected']);
+  const after = (await host.getOpportunity(opportunity_id))!;
+  expect(after.decisions).toHaveLength(5);
+  expect(after.opportunity.status).toBe('已批准试验');
+  expect(after.runs[0]?.stages).toEqual(before.runs[0]?.stages);
+  await host.close();
+  const reopened = WorkspaceWriter.open(path!);
+  try {
+    expect(reopened.readFrom(prior[0]!.seq).slice(0, 4)).toEqual(prior);
+  } finally {
+    reopened.close();
+  }
+  host = make();
+  await host.restore();
+  expect(await host.getOpportunity(opportunity_id)).toEqual(after);
+});
+it('stores workspace market changes and freezes effective markets in RunScheduled', async () => {
+  await host.createWorkspace();
+  report.checks.forEach((check) => {
+    check.result = 'pass';
+  });
+  report.enabled = capabilityGates(report.checks);
+  const preference = {
+    region: '合成地区',
+    currency: null,
+    language: null,
+    platforms: ['合成平台'],
+    notes: null,
+  };
+  const override = { ...preference, region: '其他地区' };
+  expect(await host.getMarketPreference()).toBeNull();
+  expect(await host.setMarketPreference(preference)).toEqual(preference);
+  await host.close();
+  host = make();
+  await host.restore();
+  expect(await host.getMarketPreference()).toEqual(preference);
+  const inherited = await host.createRun(config);
+  const other = await host.createRun({ ...config, market: override });
+  const unrestricted = await host.createRun({ ...config, market: null });
+  expect(await host.setMarketPreference(null)).toBeNull();
+  expect(await host.getMarketPreference()).toBeNull();
+  expect((await host.getRun(inherited.run_id))?.config.market).toEqual(preference);
+  expect(other.config.market).toEqual(override);
+  expect(unrestricted.config.market).toBeNull();
+  await host.close(0);
+  const reopened = WorkspaceWriter.open(path!);
+  try {
+    const events = reopened.readFrom(1);
+    expect(
+      events
+        .filter((e) => e.event_type === 'MarketPreferenceSet')
+        .map((e) => [e.stream_id, e.payload]),
+    ).toEqual([
+      ['workspace', { preference }],
+      ['workspace', { preference: null }],
+    ]);
+    expect(
+      events
+        .filter((e) => e.event_type === 'RunScheduled')
+        .map((e) => eventPayloads.RunScheduled.parse(e.payload).run.config.market),
+    ).toEqual([preference, override, null]);
+  } finally {
+    reopened.close();
+  }
 });
 it('coalesces probes, removes scratch and binds cache reads to both CLI path and version', async () => {
   let version = '1.0.0',

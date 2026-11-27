@@ -39,6 +39,8 @@ export function opportunityTone(status: string): { tone: Tone; hollow?: boolean;
   if (/中$/.test(status)) return { tone: 'amber' };
   if (status === '证据不足') return { tone: 'gray', hollow: true };
   if (status === '已放弃' || status === '失败') return { tone: 'red' };
+  if (status === '已批准试验') return { tone: 'green' };
+  if (status === '已暂停') return { tone: 'gray', hollow: true };
   return { tone: 'gray' };
 }
 

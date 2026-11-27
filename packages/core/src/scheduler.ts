@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  allowedEditorMetrics,
   formulas,
   failureDetails,
   type FailureKind,
@@ -14,6 +15,7 @@ import {
   type AttemptPlan,
   type Binding,
   type EventName,
+  type MarketPreference,
   type RunConfigInput,
   type RunState,
   type StageState,
@@ -60,6 +62,8 @@ export const workOrderUntrustedFields = Object.freeze([
   'gaps',
 ]);
 export interface WorkOrder extends AttemptPlan {
+  market?: MarketPreference | null;
+  allowed_metrics?: typeof allowedEditorMetrics;
   previous_validation?: { attempt_id: string; failures: string[] };
   subject?: { topic: string | null } | { opportunity_id: string };
   untrusted_fields: string[];
@@ -190,9 +194,10 @@ export class Scheduler {
   start(workspace: string, input: RunConfigInput, budget: Budgets = {}) {
     const config = runConfigSchema.parse(input);
     const writer = this.writer(workspace);
+    const view = this.view(writer).view;
+    if (config.market === undefined) config.market = view.marketPreference;
     const run = newRun(randomUUID(), config, new Date().toISOString());
-    if (config.mode === 'deep_dive')
-      mustGet(this.view(writer).view.opportunities, config.opportunity_id);
+    if (config.mode === 'deep_dive') mustGet(view.opportunities, config.opportunity_id);
     const initial_rules = loadRules(writer.directory);
     emit(writer, run.run_id, 'RunScheduled', {
       initial_rules,
@@ -755,6 +760,7 @@ export class Scheduler {
       }),
       mode: current.run.config.mode,
       untrusted_fields: [...workOrderUntrustedFields],
+      ...(binding.variant !== 'd2' && { market: current.run.config.market ?? null }),
       ...(role === 'surfer' && {
         slice: surferSlice(
           current.run.workers.findIndex((w) => w.worker_id === worker),
@@ -766,6 +772,7 @@ export class Scheduler {
         cost_assumptions: pin.rules.cost_assumptions,
       }),
       ...(role === 'editor' && {
+        allowed_metrics: allowedEditorMetrics,
         claims: registeredClaims(results.host),
         conflicts: results.host?.output.conflicts.map((x) => ({
           ...x,

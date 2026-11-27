@@ -1,6 +1,8 @@
 // Inlined by TypeScript in the sandboxed CommonJS preload.
 export const enum DesktopChannel {
   getWorkspace = 'radar:getWorkspace',
+  getMarketPreference = 'radar:getMarketPreference',
+  setMarketPreference = 'radar:setMarketPreference',
   listRecentWorkspaces = 'radar:listRecentWorkspaces',
   openWorkspace = 'radar:openWorkspace',
   createWorkspace = 'radar:createWorkspace',

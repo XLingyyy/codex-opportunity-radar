@@ -11,6 +11,7 @@ import {
 } from '@radar/core';
 import { defaultConfig } from '@radar/mock-api';
 import {
+  editorMetrics,
   evidenceAckSchema,
   eventSchema,
   scheduleEvents,
@@ -114,6 +115,7 @@ it('runs five surfers in three slots, freezes actual submissions and reveals onl
   const run = scheduler.start('ws', { ...config(), surfers: 5 });
   expect(jobs()).toHaveLength(3);
   const first = jobs()[0]!;
+  expect(first.market).toBeNull();
   const ack = submit(first, 'https://forum.example/post?id=42&utm_source=synthetic');
   const excluded = submit(jobs()[1]!, 'https://forum.example/post?id=42');
   finish(first);
@@ -143,6 +145,13 @@ it('runs five surfers in three slots, freezes actual submissions and reveals onl
   finish(pair[1]!);
   expect(jobs()[0]!.input_artifacts).toHaveLength(2);
   expect(jobs()[0]!.artifacts).toHaveLength(2);
+  const metrics = jobs()[0]!.allowed_metrics!;
+  expect(metrics.map((row) => row.metric)).toEqual(editorMetrics);
+  expect(new Set(editorMetrics).size).toBe(metrics.length);
+  for (const row of metrics) {
+    expect(row.meaning).toMatch(/\p{Script=Han}/u);
+    expect(row.unit_hint).toMatch(/\p{Script=Han}/u);
+  }
   drain();
   const current = scheduler.inspect('ws', run);
   expect(current.run.state).toBe('awaiting-decision');

@@ -3,6 +3,7 @@ import { CircleAlert, CircleCheck } from 'lucide-react';
 import {
   runConfigSchema,
   type CapabilityReport,
+  type MarketPreference,
   type Opportunity,
   type RadarApi,
   type RunConfigInput,
@@ -16,6 +17,7 @@ import {
   ROLE_ORDER,
 } from './labels';
 import { Dialog, Stepper } from './ui';
+import { MarketFields, marketForm, marketSummary, parseMarket, type MarketForm } from './Market';
 
 export interface NewRunPreset {
   mode: 'deep_dive' | 'discovery';
@@ -72,6 +74,19 @@ export function NewRunDialog({
     preset.opportunityId ?? opportunities[0]?.opportunity_id ?? '',
   );
   const [topic, setTopic] = useState('');
+  // default: inherit the workspace preference; custom: override for this run; none: no market.
+  const [marketMode, setMarketMode] = useState<'default' | 'custom' | 'none'>('default');
+  const [workspaceMarket, setWorkspaceMarket] = useState<MarketPreference | null>(null);
+  const [market, setMarket] = useState<MarketForm>(marketForm(null));
+  useEffect(() => {
+    api.getMarketPreference().then(
+      (p) => {
+        setWorkspaceMarket(p);
+        setMarket(marketForm(p));
+      },
+      () => setWorkspaceMarket(null),
+    );
+  }, [api]);
   const [surfers, setSurfers] = useState(3);
   const [targets, setTargets] = useState({
     sources: 5,
@@ -95,7 +110,18 @@ export function NewRunDialog({
 
   async function submit() {
     setError(null);
+    let marketField: { market?: MarketPreference | null } = {};
+    if (marketMode === 'none') marketField = { market: null };
+    if (marketMode === 'custom') {
+      const parsedMarket = parseMarket(market);
+      if ('error' in parsedMarket) {
+        setError(parsedMarket.error);
+        return;
+      }
+      marketField = { market: parsedMarket.value };
+    }
     const common = {
+      ...marketField,
       surfers,
       targets,
       max_rounds: maxRounds,
@@ -176,6 +202,34 @@ export function NewRunDialog({
               onChange={(e) => setTopic(e.target.value)}
             />
           )}
+        </div>
+      </div>
+
+      <div className="group">
+        <h4>市场</h4>
+        <div className="stack" style={{ gap: 10 }}>
+          <div className="segmented" role="group" aria-label="市场">
+            <button
+              aria-pressed={marketMode === 'default'}
+              onClick={() => setMarketMode('default')}
+            >
+              沿用工作区默认
+            </button>
+            <button aria-pressed={marketMode === 'custom'} onClick={() => setMarketMode('custom')}>
+              本次自定义
+            </button>
+            <button aria-pressed={marketMode === 'none'} onClick={() => setMarketMode('none')}>
+              不限市场
+            </button>
+          </div>
+          {marketMode === 'default' && (
+            <p className="hint">
+              {workspaceMarket
+                ? marketSummary(workspaceMarket)
+                : '工作区还没有设置调研偏好，本次不限市场。可在“设置 → 调研偏好”中设置。'}
+            </p>
+          )}
+          {marketMode === 'custom' && <MarketFields form={market} onChange={setMarket} />}
         </div>
       </div>
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { RadarApi, Run, WorkspaceInfo } from '@radar/contracts';
 import { createMockApi } from '@radar/mock-api';
 import { App } from './App';
@@ -144,5 +144,33 @@ describe('renderer with the synthetic mock API', () => {
     fireEvent.click(retry);
     await screen.findByRole('button', { name: '重试失败的阶段' });
     expect(retried).toEqual([failed.run_id]);
+  });
+
+  it('shows the recorded decision and blocks registering the same one again', async () => {
+    render(<App />);
+    await screen.findByRole('heading', { name: '独立开发者产品演示短片' });
+    const header = document.querySelector('.op-head') as HTMLElement;
+    fireEvent.click(within(header).getByRole('button', { name: '放弃' }));
+    fireEvent.click(await screen.findByRole('button', { name: '登记放弃' }));
+    expect(await screen.findByText('决策记录')).toBeTruthy();
+    expect(document.querySelector('.decision-banner')?.textContent).toContain('已放弃');
+    const abandon = within(header).getByRole('button', { name: '放弃' }) as HTMLButtonElement;
+    expect(abandon.disabled).toBe(true);
+    expect(abandon.title).toBe('已登记为放弃');
+    const item = await screen.findByRole('button', { name: /独立开发者产品演示短片/ });
+    await waitFor(() => expect(item.textContent).toContain('已放弃'));
+  });
+
+  it('saves the workspace market preference from settings', async () => {
+    window.location.hash = '#settings/market';
+    render(<App />);
+    fireEvent.change(await screen.findByPlaceholderText('例如：中国大陆'), {
+      target: { value: '中国大陆' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('用顿号或逗号分隔，例如：闲鱼、小红书'), {
+      target: { value: '闲鱼、小红书' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存为工作区默认' }));
+    expect(await screen.findByText('当前默认：中国大陆 · 闲鱼、小红书')).toBeTruthy();
   });
 });

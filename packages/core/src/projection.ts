@@ -5,7 +5,8 @@ import {
   failureDetails,
   type Binding,
   type AttemptOutcome,
-  type Decision,
+  type MarketPreference,
+  type RecordedDecision,
   type Envelope,
   type StageState,
   type ManualMaterial,
@@ -16,7 +17,12 @@ import {
 } from '@radar/contracts';
 
 import { register, scopedLaunchIds, projectResearch, type Results } from './role-data.js';
-export { discoveryOpportunity, opportunityDetail, manualTasks } from './workbench.js';
+export {
+  decisionError,
+  discoveryOpportunity,
+  opportunityDetail,
+  manualTasks,
+} from './workbench.js';
 import { intakeAssessment } from './assessment.js';
 export function emptyProjection() {
   return {
@@ -36,7 +42,9 @@ export function emptyProjection() {
     >(),
     tasks: new Map<string, ManualTask>(),
     materials: new Map<string, ManualMaterial>(),
-    decisions: new Map<string, Decision[]>(),
+    decisions: new Map<string, RecordedDecision[]>(),
+    reachedDecision: new Set<string>(),
+    marketPreference: null as MarketPreference | null,
   };
 }
 export type Projection = ReturnType<typeof emptyProjection>;
@@ -96,8 +104,13 @@ const stageLabels: Record<Run['state'], string> = {
 };
 function updateOpportunity(view: Projection, run: Run, at: string) {
   if (!run.config.opportunity_id) return;
+  if (
+    run.state === 'awaiting-decision' ||
+    ['running', 'completed'].includes(run.stages['awaiting-decision'])
+  )
+    view.reachedDecision.add(run.run_id);
   const opportunity = mustGet(view.opportunities, run.config.opportunity_id);
-  if (opportunity.latest_run_id === run.run_id) {
+  if (opportunity.latest_run_id === run.run_id && !view.decisions.has(opportunity.opportunity_id)) {
     opportunity.status =
       run.stages['launch-research'] === 'skipped' && run.surf_result?.coverage_met === false
         ? '证据不足'
@@ -146,6 +159,11 @@ export function project(view: Projection, event: Envelope): Projection {
     throw new Error('Unsupported event/version: ' + event.event_type);
   const run = () => mustGet(view.runs, event.stream_id);
   switch (event.event_type) {
+    case 'MarketPreferenceSet':
+      if (event.stream_id !== 'workspace')
+        throw new Error('Market preference requires workspace stream');
+      view.marketPreference = eventPayloads.MarketPreferenceSet.parse(event.payload).preference;
+      break;
     case 'OpportunityRegistered': {
       const item = eventPayloads.OpportunityRegistered.parse(event.payload);
       if (
@@ -419,10 +437,19 @@ export function project(view: Projection, event: Envelope): Projection {
     }
     case 'DecisionRecorded': {
       const decision = eventPayloads.DecisionRecorded.parse(event.payload);
-      mustGet(view.opportunities, decision.opportunity_id);
+      const opportunity = mustGet(view.opportunities, decision.opportunity_id);
       const list = view.decisions.get(decision.opportunity_id) ?? [];
-      list.push(decision);
+      list.push({ ...decision, event_id: event.event_id, recorded_at: event.recorded_at });
       view.decisions.set(decision.opportunity_id, list);
+      opportunity.status = { approve: '已批准试验', pause: '已暂停', abandon: '已放弃' }[
+        decision.action
+      ];
+      opportunity.updated_at = event.recorded_at;
+      const latest = opportunity.latest_run_id && view.runs.get(opportunity.latest_run_id);
+      if (latest && latest.state === 'awaiting-decision') {
+        latest.stages['awaiting-decision'] = 'completed';
+        latest.state = 'completed';
+      }
       break;
     }
   }

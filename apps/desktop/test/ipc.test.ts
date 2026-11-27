@@ -69,6 +69,36 @@ it('rejects untrusted frames and strips paths, stacks, unexpected results and in
   vi.spyOn(api, 'getRun').mockResolvedValueOnce({ path: 'C:/secret' } as never);
   expect(await invoke('getRun', 'valid')).toEqual({ ok: false, error: '操作失败，请检查后重试' });
 });
+it('validates both market IPC methods and returns server-issued decision metadata', async () => {
+  const { invoke, api } = setup();
+  const preference = { region: null, currency: null, language: null, platforms: [], notes: null };
+  expect(await invoke('setMarketPreference', preference)).toEqual({ ok: true, value: preference });
+  expect(await invoke('getMarketPreference')).toEqual({ ok: true, value: preference });
+  for (const fields of [
+    { region: 'x'.repeat(513) },
+    { currency: '' },
+    { language: 'x'.repeat(513) },
+    { platforms: Array(13).fill('p') },
+    { platforms: ['x'.repeat(513)] },
+    { notes: 'x'.repeat(4097) },
+  ]) {
+    expect(await invoke('setMarketPreference', { ...preference, ...fields })).toEqual({
+      ok: false,
+      error: '参数无效',
+    });
+  }
+  const { opportunity_id } = (await api.listOpportunities())[0]!;
+  const input = { opportunity_id, action: 'pause' };
+  expect((await invoke('recordDecision', { ...input, event_id: randomUUID() })).ok).toBe(false);
+  const receipt = await invoke('recordDecision', input);
+  expect(receipt.ok).toBe(true);
+  expect(await invoke('getOpportunity', opportunity_id)).toMatchObject({
+    ok: true,
+    value: {
+      decisions: [{ ...input, event_id: receipt.value.event_id, recorded_at: expect.any(String) }],
+    },
+  });
+});
 it('exposes only API methods, calls fixed registered channels and handles early subscription cancellation', async () => {
   const { api, handlers, event, cleanup, sender } = setup();
   let exposed!: RadarApi;

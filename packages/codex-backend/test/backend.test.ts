@@ -783,6 +783,13 @@ describe.each([
     inherited: [],
     enabled: { research: true, analysis: true, independent_review: true },
   };
+  const market = {
+    region: 'T05F-REGION',
+    currency: 'T05F-CURRENCY',
+    language: 'T05F-LANGUAGE',
+    platforms: ['T05F-PLATFORM'],
+    notes: 'T05F-NOTES',
+  };
   async function schedule(scenario: string, extraOptions = {}) {
     const writer = WorkspaceWriter.open(join(root, 'writer'));
     const endpoint = await writer.listen();
@@ -819,6 +826,7 @@ describe.each([
       'ws',
       {
         profiles: config.profiles,
+        ...(scenario === 'stage' && { market }),
         max_minutes: 2,
         ...(deep
           ? { mode: 'deep_dive' as const, opportunity_id }
@@ -949,6 +957,10 @@ describe.each([
             expect(a.schema_version).toBe(expected.schema_version);
             expect(wire.input).toHaveLength(1);
             const order = JSON.parse(wire.input[0].text);
+            if (a.binding.variant === 'd2') expect(order).not.toHaveProperty('market');
+            else expect(order.market).toEqual(scenario === 'stage' ? market : null);
+            expect(order.untrusted_fields).not.toContain('market');
+            expect(wire.developerInstructions).not.toContain('T05F-');
             expect(order.untrusted_fields).toContain('evidence[*].excerpt');
             expect(order).not.toHaveProperty('token');
             expect(order).not.toHaveProperty('instructions');
