@@ -1,5 +1,11 @@
 import { ArrowRight, Calendar, CircleAlert } from 'lucide-react';
-import type { NumberRecord, OpportunityCard, RadarApi, Run } from '@radar/contracts';
+import type {
+  DecisionAction,
+  NumberRecord,
+  OpportunityCard,
+  RadarApi,
+  Run,
+} from '@radar/contracts';
 import { NUMBER_KIND } from '../labels';
 import { Chip, Empty } from '../ui';
 import type { TabId } from '../OpportunityView';
@@ -113,8 +119,8 @@ export function CardTab({
   run: Run;
   title: string;
   canApprove: boolean;
-  currentDecision: 'approve' | 'pause' | 'abandon' | null;
-  onDecision: (a: 'approve' | 'pause' | 'abandon') => void;
+  currentDecision: DecisionAction | null;
+  onDecision: (a: DecisionAction) => void;
   onTab: (t: TabId) => void;
   onOpenOpportunity: (opportunityId: string) => void;
 }) {

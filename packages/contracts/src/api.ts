@@ -289,6 +289,12 @@ export const materialReceiptSchema = z.strictObject({
 export const decisionReceiptSchema = z.strictObject({ event_id: uuid });
 export const recalculationReceiptSchema = z.strictObject({ attempt_id: id });
 export type Decision = z.infer<typeof decisionSchema>;
+export type DecisionAction = Decision['action'];
+export const decisionLabels = {
+  approve: { action: '批准', status: '已批准试验' },
+  pause: { action: '暂停', status: '已暂停' },
+  abandon: { action: '放弃', status: '已放弃' },
+} as const satisfies Record<DecisionAction, { action: string; status: string }>;
 export const recordedDecisionSchema = decisionSchema.extend({
   event_id: uuid,
   recorded_at: timestamp,

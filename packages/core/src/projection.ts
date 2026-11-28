@@ -1,5 +1,6 @@
 import {
   addressedProposal,
+  decisionLabels,
   readSettlement,
   eventPayloads,
   failureDetails,
@@ -535,9 +536,7 @@ export function project(view: Projection, event: Envelope): Projection {
       const list = view.decisions.get(decision.opportunity_id) ?? [];
       list.push({ ...decision, event_id: event.event_id, recorded_at: event.recorded_at });
       view.decisions.set(decision.opportunity_id, list);
-      opportunity.status = { approve: '已批准试验', pause: '已暂停', abandon: '已放弃' }[
-        decision.action
-      ];
+      opportunity.status = decisionLabels[decision.action].status;
       opportunity.updated_at = event.recorded_at;
       const latest = opportunity.latest_run_id && view.runs.get(opportunity.latest_run_id);
       if (latest && latest.state === 'awaiting-decision') {

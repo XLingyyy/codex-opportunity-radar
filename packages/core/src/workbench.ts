@@ -1,4 +1,4 @@
-import { newRun, runConfigSchema, type Run } from '@radar/contracts';
+import { decisionLabels, newRun, runConfigSchema, type Run } from '@radar/contracts';
 import type {
   RunConfig,
   Decision,
@@ -144,7 +144,7 @@ export function decisionError(
   action: Decision['action'],
 ) {
   if (view.decisions.get(opportunity.opportunity_id)?.at(-1)?.action === action)
-    return '已登记为' + { approve: '批准', pause: '暂停', abandon: '放弃' }[action];
+    return '已登记为' + decisionLabels[action].action;
   if (
     action === 'approve' &&
     opportunity.latest_run_id &&

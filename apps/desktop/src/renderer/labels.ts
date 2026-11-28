@@ -1,4 +1,4 @@
-import { role, reasoningLevel, stage, type Run } from '@radar/contracts';
+import { decisionLabels, role, reasoningLevel, stage, type Run } from '@radar/contracts';
 
 export type Tone = 'green' | 'amber' | 'red' | 'gray' | 'blue' | 'muted';
 
@@ -39,9 +39,9 @@ export function opportunityTone(status: string): { tone: Tone; hollow?: boolean;
   if (status === '待决策') return { tone: 'blue' };
   if (/中$/.test(status)) return { tone: 'amber' };
   if (status === '证据不足') return { tone: 'gray', hollow: true };
-  if (status === '已放弃' || status === '失败') return { tone: 'red' };
-  if (status === '已批准试验') return { tone: 'green' };
-  if (status === '已暂停') return { tone: 'gray', hollow: true };
+  if (status === decisionLabels.abandon.status || status === '失败') return { tone: 'red' };
+  if (status === decisionLabels.approve.status) return { tone: 'green' };
+  if (status === decisionLabels.pause.status) return { tone: 'gray', hollow: true };
   return { tone: 'gray' };
 }
 

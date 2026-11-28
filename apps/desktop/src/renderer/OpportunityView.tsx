@@ -8,7 +8,15 @@ import {
   Hand,
   RefreshCw,
 } from 'lucide-react';
-import type { ManualTaskView, OpportunityDetail, RadarApi, Run } from '@radar/contracts';
+import {
+  decisionLabels,
+  decisionSchema,
+  type DecisionAction,
+  type ManualTaskView,
+  type OpportunityDetail,
+  type RadarApi,
+  type Run,
+} from '@radar/contracts';
 import { ROLE_LABELS, STAGES, formatClock, type StageId } from './labels';
 import { marketSummary } from './Market';
 import { Chip, Dialog, Empty, Notice } from './ui';
@@ -29,7 +37,6 @@ const TABS: { id: TabId; label: string }[] = [
   { id: 'log', label: '日志' },
 ];
 
-type DecisionAction = 'approve' | 'pause' | 'abandon';
 const DECISION_TEXT: Record<DecisionAction, { title: string; body: string; button: string }> = {
   approve: {
     title: '批准试验',
@@ -153,7 +160,7 @@ export function OpportunityView({
         <h1>{opportunity.title}</h1>
         <span className="op-code">{opportunity.short_code}</span>
         <div className="actions">
-          {(['approve', 'pause', 'abandon'] as const).map((action) => {
+          {decisionSchema.shape.action.options.map((action) => {
             const current = latestDecision?.action === action;
             const blocked = action === 'approve' && !canApprove;
             return (
@@ -163,7 +170,7 @@ export function OpportunityView({
                 disabled={current || blocked}
                 title={
                   current
-                    ? `已登记为${ACTION_LABEL[action]}`
+                    ? `已登记为${decisionLabels[action].action}`
                     : blocked
                       ? vetoed
                         ? '这个做法被合规否决，不能批准试验'
@@ -172,7 +179,7 @@ export function OpportunityView({
                 }
                 onClick={() => setDecision(action)}
               >
-                {ACTION_LABEL[action]}
+                {decisionLabels[action].action}
               </button>
             );
           })}
@@ -181,7 +188,7 @@ export function OpportunityView({
       {latestDecision && (
         <div className="decision-banner">
           <Chip tone={DECISION_TONE[latestDecision.action]}>
-            {DECISION_STATUS[latestDecision.action]}
+            {decisionLabels[latestDecision.action].status}
           </Chip>
           <span className="secondary">登记于 {formatClock(latestDecision.recorded_at)}</span>
           {latestDecision.reason && <span className="secondary">· {latestDecision.reason}</span>}
@@ -331,8 +338,6 @@ const STATE_TEXT: Record<string, string> = {
 };
 
 const LENS_LABEL = { combined: '综合', trend: '热点驱动', demand: '需求驱动' } as const;
-const ACTION_LABEL = { approve: '批准', pause: '暂停', abandon: '放弃' } as const;
-const DECISION_STATUS = { approve: '已批准试验', pause: '已暂停', abandon: '已放弃' } as const;
 const DECISION_TONE = { approve: 'green', pause: 'gray', abandon: 'red' } as const;
 
 /** Full history, oldest first; consecutive repeats (recorded before T05f) are folded. */
@@ -351,7 +356,7 @@ function DecisionHistory({ decisions }: { decisions: OpportunityDetail['decision
         {rows.map(({ first, count }) => (
           <li key={first.event_id}>
             <span className="mono">{formatClock(first.recorded_at)}</span>
-            <span>{ACTION_LABEL[first.action]}</span>
+            <span>{decisionLabels[first.action].action}</span>
             {count > 1 && <span className="muted">（连续登记 {count} 次）</span>}
             {first.reason && <span className="secondary">{first.reason}</span>}
           </li>
