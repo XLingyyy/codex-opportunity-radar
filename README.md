@@ -2,7 +2,7 @@
 
 以 Codex 为核心运转的跨平台桌面工作台：组织多个 AI 去公开渠道调研小生意机会，开会汇总证据，整理成机会卡，调查落地方案，最后由人决定是否行动。
 
-> **当前状态**　Electron 桌面工作台已可运行，支持公开调研、证据快照、机会卡和人工决策。使用 Node.js 22 或更高版本，在仓库根目录执行 `npm ci` 和 `npm run dev`。
+> **当前状态**　Electron 桌面工作台已可运行，支持公开调研、证据快照、机会卡和人工决策。使用与 CI 相同的 Node.js 24，或 Node.js 22.13 及以上的 22.x 版本，在仓库根目录执行 `npm ci` 和 `npm run dev`。
 
 - [现有代码的架构地图与模块入口](docs/architecture/map.md)
 - [治理进度与任务池](docs/architecture/progress.md)
