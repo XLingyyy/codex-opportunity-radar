@@ -16,6 +16,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { WorkspaceWriter, snapshotItem, observation, workOrderUntrustedFields } from '@radar/core';
 import {
   capabilitySchema,
+  capabilityGates,
   evidenceAckSchema,
   newRun,
   runConfigSchema,
@@ -336,15 +337,6 @@ function reviewScope(run: ReturnType<typeof syntheticRun>, set: SetCheck) {
   set('review_scope', 'fail', '盲审读到了快照外的证据');
 }
 
-export function capabilityGates(checks: Check[]) {
-  const pass = (name: Key) => checks.some((c) => c.name === name && c.result === 'pass');
-  const analysis = (['schema', 'inventory', 'turn', 'tool_surface', 'submit'] as const).every(pass);
-  return {
-    analysis,
-    research: analysis && pass('search'),
-    independent_review: analysis && pass('review_scope'),
-  };
-}
 export async function exerciseBackend(
   Backend: typeof AppServerBackend,
   workspace: string,

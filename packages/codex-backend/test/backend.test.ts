@@ -44,7 +44,7 @@ import {
   summarize,
   type Inventory,
 } from '../src/policy.js';
-import { capabilityGates } from '../src/probe.js';
+import { capabilityGates } from '@radar/contracts';
 import { classify, SandboxExecDenied } from '../src/protocol.js';
 import { attemptDirectory } from '../src/sandbox.js';
 import { StderrTail } from '../src/stderr.js';

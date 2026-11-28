@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   backendFailureKind,
+  capabilityEnabled,
   decisionSchema,
   eventSchema,
   externalUrlSchema,
@@ -21,12 +22,7 @@ import {
   type RadarApi,
   type RunConfig,
 } from '@radar/contracts';
-import {
-  BackendError,
-  CodexWorkerLauncher,
-  capabilityGates,
-  type Command,
-} from '@radar/codex-backend';
+import { BackendError, CodexWorkerLauncher, type Command } from '@radar/codex-backend';
 import {
   WorkspaceWriter,
   writeJsonAtomically,
@@ -219,7 +215,7 @@ export class DesktopHost implements RadarApi {
       const cache = await this.options.capabilities.cached();
       this.current();
       s.launcher.updateCapability(cache.report, cache.cmd);
-      if (!cache.report.enabled?.research || !capabilityGates(cache.report.checks).research)
+      if (!capabilityEnabled(cache.report, 'research'))
         throw new UserError('请先在‘能力与权限’中完成检查');
       const { config, opportunity } = prepareRun(s.readView(), input);
       const id = s.scheduler.start(s.entry.workspace_id, config, {}, opportunity);

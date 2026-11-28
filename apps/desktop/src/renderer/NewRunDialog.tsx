@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CircleAlert, CircleCheck } from 'lucide-react';
 import {
   runConfigSchema,
+  capabilityEnabled,
   type CapabilityReport,
   type DiscoveryLens,
   type MarketPreference,
@@ -38,7 +39,8 @@ const DEFAULT_PROFILES: Profiles = {
 function capabilityState(report: CapabilityReport | null) {
   if (!report) return null;
   const failed = report.checks.filter((c) => c.result === 'fail' || c.result === 'failed');
-  const research = report.enabled?.research ?? failed.length === 0;
+  // Historical demo reports contain display labels and predate the enabled flags.
+  const research = report.enabled ? capabilityEnabled(report, 'research') : failed.length === 0;
   const isPass = (re: RegExp) =>
     report.checks.some((c) => re.test(c.name) && (c.result === 'pass' || c.result === 'passed'));
   return {
@@ -46,7 +48,7 @@ function capabilityState(report: CapabilityReport | null) {
     summary: [
       ['只读隔离', isPass(/写隔离|^write$/)],
       ['提交通道', isPass(/提交通道|^submit$/)],
-      ['盲审隔离', isPass(/盲审/)],
+      ['盲审隔离', isPass(/盲审|^review_scope$/)],
     ] as const,
     failed,
   };
