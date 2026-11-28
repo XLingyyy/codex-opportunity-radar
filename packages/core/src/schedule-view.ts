@@ -35,6 +35,14 @@ export interface ScheduledRun {
   previous?: RunState;
   pauseReason?: string;
 }
+export function sameJob(previous: Attempt, binding: Attempt['binding'], round: number) {
+  return (
+    previous.binding.worker_id === binding.worker_id &&
+    previous.binding.stage_id === binding.stage_id &&
+    previous.binding.variant === binding.variant &&
+    previous.round === round
+  );
+}
 export function emptySchedule() {
   return {
     view: emptyProjection(),

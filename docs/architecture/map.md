@@ -42,7 +42,7 @@ flowchart LR
 | 阶段、机会状态、卡片、材料、最近决定 | `project` 的事件归约 | `role-data.ts` 组装研究结果，`workbench.ts` 提供查询。重开工作区由日志重建。 |
 | 活动尝试、占用时长、剩余预算、重试次数 | `schedule-view.ts` 从相同日志归约的调度视图 | `Scheduler` 按序消费；不确定的旧进程保留占用直到确认终止。 |
 | 写锁、活动令牌与进程归属 | 工作区锁、writer 内存、后端 owner 收据 | 令牌绑定工作区、运行、角色、尝试与租约代次。重开后按事件和收据恢复。 |
-| 评分、提示词和模型输出约束 | `core/rules`、`core/prompts`、`contracts/src/roles` | 新运行固定有效规则，工作指令固定提示词和 schema 指纹。旧运行依据自己的 pin。 |
+| 评分、提示词和模型输出约束 | `core/rules`、`core/prompts`、`contracts/src/roles` | 新运行固定有效规则，`work-order.ts` 选择各角色能看到的数据并固定提示词和 schema 指纹。旧运行依据自己的 pin。 |
 | 工作区列表、工作区标识、能力缓存 | 桌面 userData、工作区 `workspace-id.json`、按 CLI 路径和版本分桶的报告 | `RecentWorkspaces`、`DesktopHost`、`Capabilities` 各自维护。缺少有效检查时，相关 AI 阶段保持关闭。 |
 | 市场偏好、发现视角、趋势窗口 | 工作区事件与运行创建时的配置 | 运行开始时固定。展示层负责中文文案与格式。 |
 | 选择的机会、标签页、弹窗与表单 | renderer 的 React 状态 | 切换工作区重建视图。后端事件触发重新读取。 |

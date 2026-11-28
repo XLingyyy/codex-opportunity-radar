@@ -6,3 +6,4 @@ export * from './writer.js';
 export * from './projection.js';
 export * from './scheduler.js';
 export * from './prompts.js';
+export { workOrderUntrustedFields, type WorkOrder } from './work-order.js';

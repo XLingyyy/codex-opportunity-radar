@@ -110,10 +110,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
     let output: unknown;
     let failure: FailureKind | undefined;
     try {
-      const a = await active.backend.start(binding, {
-        ...order.profile,
-        reasoning: order.profile.reasoning as 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra',
-      });
+      const a = await active.backend.start(binding, order.profile);
       active.owner.thread_id = a.thread_id;
       active.owner.turn_id = a.turn_id;
       this.save(binding, active.owner);
