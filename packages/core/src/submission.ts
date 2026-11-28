@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {
   bindingSchema,
+  stageForRole,
   evidenceAckSchema,
   toolInputs,
   type Tool,
@@ -60,20 +61,13 @@ export function callTool(
       throw new Error('Unknown evidence reference');
     return obs;
   }
-  const stages = {
-    surfer: 'surfing',
-    researcher: 'launch-research',
-    host: 'roundtable',
-    reviewer: 'blind-review',
-    editor: 'digesting',
-  };
   const recalculationRead =
     tool === 'read_evidence' &&
     binding.variant === 'd2' &&
     view.recalculationReads.has(binding.attempt_id) &&
     ['awaiting-decision', 'completed'].includes(run.state);
   if (
-    stages[binding.role] !== binding.stage_id ||
+    stageForRole[binding.role] !== binding.stage_id ||
     (!recalculationRead &&
       (run.stages[binding.stage_id] !== 'running' ||
         run.state !== (binding.role === 'reviewer' ? 'roundtable' : binding.stage_id)))

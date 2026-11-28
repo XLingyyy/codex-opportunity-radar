@@ -1,16 +1,17 @@
-import type { Run } from '@radar/contracts';
+import { role, reasoningLevel, stage, type Run } from '@radar/contracts';
 
 export type Tone = 'green' | 'amber' | 'red' | 'gray' | 'blue' | 'muted';
 
 export type StageId = keyof Run['stages'];
-export const STAGES: { id: StageId; label: string }[] = [
-  { id: 'surfing', label: '冲浪' },
-  { id: 'roundtable', label: '圆桌' },
-  { id: 'blind-review', label: '盲审' },
-  { id: 'digesting', label: '整理' },
-  { id: 'launch-research', label: '落地' },
-  { id: 'awaiting-decision', label: '决策' },
-];
+const stageLabels: Record<StageId, string> = {
+  surfing: '冲浪',
+  roundtable: '圆桌',
+  'blind-review': '盲审',
+  digesting: '整理',
+  'launch-research': '落地',
+  'awaiting-decision': '决策',
+};
+export const STAGES = stage.options.map((id) => ({ id, label: stageLabels[id] }));
 
 export const ROLE_LABELS: Record<string, string> = {
   surfer: '冲浪员',
@@ -19,9 +20,9 @@ export const ROLE_LABELS: Record<string, string> = {
   editor: '整理员',
   researcher: '落地员',
 };
-export const ROLE_ORDER = ['surfer', 'host', 'reviewer', 'editor', 'researcher'] as const;
+export const ROLE_ORDER = role.options;
 export const MODEL_OPTIONS = ['gpt-6.2-sol', 'gpt-6.2-astra'];
-export const REASONING_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const REASONING_OPTIONS = reasoningLevel.options;
 
 export const COVERAGE_LABELS = {
   sources: '独立来源',

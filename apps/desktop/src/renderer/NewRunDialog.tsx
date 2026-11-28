@@ -3,6 +3,7 @@ import { CircleAlert, CircleCheck } from 'lucide-react';
 import {
   runConfigSchema,
   type CapabilityReport,
+  type DiscoveryLens,
   type MarketPreference,
   type Opportunity,
   type RadarApi,
@@ -24,10 +25,7 @@ export interface NewRunPreset {
   opportunityId: string | null;
 }
 
-type Profiles = Record<
-  (typeof ROLE_ORDER)[number],
-  { model: string; reasoning: (typeof REASONING_OPTIONS)[number] }
->;
+type Profiles = RunConfigInput['profiles'];
 
 const DEFAULT_PROFILES: Profiles = {
   surfer: { model: 'gpt-6.2-sol', reasoning: 'medium' },
@@ -74,7 +72,7 @@ export function NewRunDialog({
     preset.opportunityId ?? opportunities[0]?.opportunity_id ?? '',
   );
   const [topic, setTopic] = useState('');
-  const [lens, setLens] = useState<'combined' | 'trend' | 'demand'>('combined');
+  const [lens, setLens] = useState<DiscoveryLens>('combined');
   // default: inherit the workspace preference; custom: override for this run; none: no market.
   const [marketMode, setMarketMode] = useState<'default' | 'custom' | 'none'>('default');
   const [workspaceMarket, setWorkspaceMarket] = useState<MarketPreference | null>(null);

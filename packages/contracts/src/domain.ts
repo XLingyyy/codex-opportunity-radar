@@ -16,6 +16,20 @@ export const stage = z.enum([
   'launch-research',
   'awaiting-decision',
 ]);
+export type WorkStage = Exclude<z.infer<typeof stage>, 'awaiting-decision'>;
+export const stageForRole = {
+  surfer: 'surfing',
+  host: 'roundtable',
+  reviewer: 'blind-review',
+  editor: 'digesting',
+  researcher: 'launch-research',
+} as const satisfies Record<z.infer<typeof role>, WorkStage>;
+export function roleForStage(stageId: WorkStage) {
+  const owner = role.options.find((name) => stageForRole[name] === stageId);
+  if (!owner) throw new Error('No role assigned to stage ' + stageId);
+  return owner;
+}
+
 export const runState = z.enum([
   'planned',
   ...stage.options,
@@ -297,9 +311,10 @@ export const trendWindow = z.strictObject({
   days: positive,
   timezone: z.literal('Asia/Shanghai'),
 });
+export const reasoningLevel = z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 const profile = z.strictObject({
   model: label,
-  reasoning: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
+  reasoning: reasoningLevel,
 });
 export const marketPreferenceSchema = z.strictObject({
   region: label.nullable(),

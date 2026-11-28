@@ -10,7 +10,6 @@ import {
   id as idSchema,
   materialSchema,
   marketPreferenceSchema,
-  runConfigSchema,
   type CapabilityReport,
   type Decision,
   type Envelope,
@@ -39,8 +38,7 @@ import {
   checkParameterVersion,
   EconomicsError,
   decisionError,
-  discoveryOpportunity,
-  variantRun,
+  prepareRun,
   opportunityDetail,
   manualTasks,
   emptyProjection,
@@ -232,13 +230,8 @@ export class DesktopHost implements RadarApi {
       s.launcher.updateCapability(cache.report, cache.cmd);
       if (!cache.report.enabled?.research || !capabilityGates(cache.report.checks).research)
         throw new UserError('请先在‘能力与权限’中完成检查');
-      const variant = 'runId' in input ? variantRun(s.view, input.runId, input.index) : null;
-      const config = runConfigSchema.parse(variant?.config ?? input);
-      const item =
-        variant?.opportunity ??
-        (config.mode === 'discovery' ? discoveryOpportunity(s.view, config.topic) : undefined);
-      if (item) config.opportunity_id = item.opportunity_id;
-      const id = s.scheduler.start(s.entry.workspace_id, config, {}, item);
+      const { config, opportunity } = prepareRun(s.view, input);
+      const id = s.scheduler.start(s.entry.workspace_id, config, {}, opportunity);
       return structuredClone(s.view.runs.get(id)!);
     });
   }

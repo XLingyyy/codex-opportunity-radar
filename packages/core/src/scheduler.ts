@@ -8,7 +8,9 @@ import {
   type CapabilityReport,
   type Rules,
   eventPayloads,
-  newRun,
+  stageForRole,
+  roleForStage,
+  type WorkStage,
   runConfigSchema,
   type Artifact,
   type AttemptOutcome,
@@ -46,8 +48,8 @@ import { rolePrompt, loadRules } from './prompts.js';
 import { questions, registeredClaims, scopedLaunchIds, type Results } from './role-data.js';
 import { economicsInputGuide } from './economics-inputs.js';
 import {
-  checkParameterVersion,
-  requireLegacyEconomics,
+  scheduledRun,
+  recalculationParameters,
   EconomicsError,
   operatingParameters,
 } from './workbench.js';
@@ -126,14 +128,6 @@ export interface WorkerLauncher {
   forceStopTree(binding: Binding): boolean;
   confirmedStopped(binding: Binding): boolean;
 }
-const roles = {
-  surfing: 'surfer',
-  roundtable: 'host',
-  'blind-review': 'reviewer',
-  digesting: 'editor',
-  'launch-research': 'researcher',
-} as const;
-type WorkStage = keyof typeof roles;
 type Options = { concurrency?: number; now?: () => number; automaticTimer?: boolean };
 type Budgets = { activeMs?: number; deadlineMs?: number; graceMs?: number };
 type View = ReturnType<typeof emptySchedule>;
@@ -220,17 +214,7 @@ export class Scheduler {
     const config = runConfigSchema.parse(input);
     const writer = this.writer(workspace);
     const view = this.view(writer).view;
-    if (config.market === undefined) config.market = view.marketPreference;
-    const run = newRun(randomUUID(), config, new Date().toISOString());
-    if (
-      opportunity &&
-      (config.opportunity_id !== opportunity.opportunity_id ||
-        view.opportunities.has(opportunity.opportunity_id) ||
-        [...view.opportunities.values()].some((o) => o.short_code === opportunity.short_code))
-    )
-      throw new Error('Invalid new opportunity');
-    if (config.mode === 'deep_dive' && !opportunity)
-      mustGet(view.opportunities, config.opportunity_id);
+    const run = scheduledRun(view, config, opportunity);
     const initial_rules = loadRules(writer.directory);
     emit(writer, run.run_id, 'RunScheduled', {
       initial_rules,
@@ -282,15 +266,7 @@ export class Scheduler {
     const state = this.view(writer);
     const current = state.runs.get(runId);
     if (!current) throw new EconomicsError('找不到运行');
-    requireLegacyEconomics(state.view, runId);
-    const opportunityId = current.run.config.opportunity_id;
-    if (
-      !opportunityId ||
-      !['awaiting-decision', 'completed'].includes(current.run.state) ||
-      current.run.research?.card?.launch?.d1.status !== 'completed'
-    )
-      throw new EconomicsError('运行需已到达待决策阶段且已完成公开调研');
-    checkParameterVersion(state.view, opportunityId, version);
+    recalculationParameters(state.view, current.run, version);
     const states = Object.values(this.writers).map((w) => this.view(w));
     if (
       this.draining ||
@@ -315,9 +291,7 @@ export class Scheduler {
   retryStage(workspace: string, runId: string) {
     const writer = this.writer(workspace);
     const current = mustGet(this.view(writer).runs, runId);
-    const stage = (Object.keys(roles) as WorkStage[]).find(
-      (s) => current.run.stages[s] === 'failed',
-    );
+    const stage = Object.values(stageForRole).find((s) => current.run.stages[s] === 'failed');
     if (current.run.state !== 'failed' || !stage) throw new StageRetryError('没有可重试的失败阶段');
     const from = current.retries[stage]?.from ?? 0;
     const attempts = current.attempts.slice(from).filter((a) => a.binding.stage_id === stage);
@@ -752,7 +726,7 @@ export class Scheduler {
         stage,
         stage === 'launch-research'
           ? 'researcher-d1'
-          : (previous?.binding.worker_id ?? roles[stage]),
+          : (previous?.binding.worker_id ?? roleForStage(stage)),
         1,
       );
     if (!previous.end) return false;
@@ -785,7 +759,7 @@ export class Scheduler {
     round: number,
     recalculate = false,
   ) {
-    const role = roles[stage];
+    const role = roleForStage(stage);
     const binding: Binding = {
       workspace_id: current.plan.workspace_id,
       run_id: current.run.run_id,

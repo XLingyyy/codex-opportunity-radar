@@ -2,6 +2,7 @@ import rulesData from '../../core/rules/default-v1.json' with { type: 'json' };
 import currentRulesData from '../../core/rules/default-v2.json' with { type: 'json' };
 import research from '../../../fixtures/economics-research.json' with { type: 'json' };
 import {
+  stageForRole,
   roleArtifactSchema,
   rulesSchema,
   type Artifact,
@@ -28,17 +29,10 @@ export function settle(
 ) {
   const attempt_id = crypto.randomUUID();
   const variant = artifact.role === 'researcher' ? artifact.variant : undefined;
-  const stage = {
-    host: 'roundtable',
-    reviewer: 'blind-review',
-    editor: 'digesting',
-    researcher: 'launch-research',
-    surfer: 'surfing',
-  } as const;
   const binding = {
     workspace_id: 'synthetic',
     run_id: run.run_id,
-    stage_id: stage[artifact.role],
+    stage_id: stageForRole[artifact.role],
     role: artifact.role,
     ...(variant && { variant }),
     worker_id: variant ?? artifact.role,
