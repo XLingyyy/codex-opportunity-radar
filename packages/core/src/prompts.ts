@@ -41,6 +41,10 @@ export function loadRules(workspace?: string, generation: 'current' | 'legacy' =
       'utf8',
     );
   const raw: unknown = JSON.parse(contents.replace(/^\uFEFF/, ''));
+  return pinRulesForGeneration(raw, generation);
+}
+
+export function pinRulesForGeneration(raw: unknown, generation: 'current' | 'legacy') {
   const source = rulesSchema.parse(raw);
   // Upgrade the effective snapshot only. Never rewrite workspace overrides or historical pins.
   const rules =
@@ -83,6 +87,11 @@ export function expandPrompt(
   if (developerInstructions.includes('{{') || developerInstructions.includes('}}'))
     throw new Error('Unresolved prompt placeholder');
   return { ...versions, developerInstructions };
+}
+export function loadRelayTemplate(): string[] {
+  return z
+    .array(z.string())
+    .parse(JSON.parse(readFileSync(new URL('../prompts/relay-v1.json', import.meta.url), 'utf8')));
 }
 export function modelOutputSchema(schema: z.ZodType) {
   return z.toJSONSchema(schema, {

@@ -76,6 +76,43 @@ it('rejects untrusted frames and strips paths, stacks, unexpected results and in
   vi.spyOn(api, 'getRun').mockResolvedValueOnce({ path: 'C:/secret' } as never);
   expect(await invoke('getRun', 'valid')).toEqual({ ok: false, error: '操作失败，请检查后重试' });
 });
+it('validates relay IPC arguments, structured preview errors and the returned request view', async () => {
+  const { invoke, api } = setup();
+  const source = 'RUN-T09-RELAY';
+  const generation = await invoke('generateRelayRequest', source);
+  expect(generation).toMatchObject({ ok: true, value: { run_id: source, status: 'pending' } });
+  const id = generation.value.request_id;
+  expect(await invoke('listRelayRequests', { run_id: source })).toEqual({
+    ok: true,
+    value: [generation.value],
+  });
+  const invalid = await invoke(
+    'previewRelayImport',
+    id,
+    JSON.stringify({ format_version: 2, approve: true }),
+  );
+  expect(invalid).toMatchObject({
+    ok: true,
+    value: {
+      ok: false,
+      errors: expect.arrayContaining([{ path: '$.format_version', message: expect.any(String) }]),
+    },
+  });
+  for (const args of [
+    ['listRelayRequests', { run_id: source, opportunity_id: generation.value.opportunity_id }],
+    ['previewRelayImport', id, { approved: true }],
+    ['confirmRelayImport', id, randomUUID(), []],
+    ['confirmRelayImport', id, randomUUID(), ['Q1.1'], { rules: {}, approved: true }],
+  ] as const) {
+    const [name, ...rest] = args;
+    expect(await invoke(name, ...rest)).toEqual({ ok: false, error: '参数无效' });
+  }
+  vi.spyOn(api, 'generateRelayRequest').mockResolvedValueOnce({ untrusted: 'extra' } as never);
+  expect(await invoke('generateRelayRequest', source)).toEqual({
+    ok: false,
+    error: '操作失败，请检查后重试',
+  });
+});
 it('validates both market IPC methods and returns server-issued decision metadata', async () => {
   const { invoke, api } = setup();
   const preference = { region: null, currency: null, language: null, platforms: [], notes: null };

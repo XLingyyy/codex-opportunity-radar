@@ -12,6 +12,8 @@ import {
 import { scoreOpportunity } from './scoring.js';
 import { computeMetrics } from './metrics.js';
 export interface Results {
+  blockedPages?: string[];
+  gapRefs?: Map<number, string[]>;
   pin?: { rules: Rules; rules_version: string };
   snapshot?: { id: string; at: string };
   host?: { output: HostOutput; result: string };
@@ -31,6 +33,13 @@ export function register(
 ) {
   switch (artifact.role) {
     case 'surfer':
+      if (artifact.output.blocked_sources.length)
+        results.blockedPages = [
+          ...new Set([
+            ...(results.blockedPages ?? []),
+            ...artifact.output.blocked_sources.map((p) => p.locator),
+          ]),
+        ];
       break;
     case 'host':
       results.host = { output: artifact.output, result };
@@ -163,13 +172,15 @@ export function projectResearch(run: Run, r: Results): Research | null {
     editor?.trend && run.evidence.find((e) => e.evidence_id === editor.trend!.evidence_id);
   const visible = trigger?.published_at_claimed ?? trigger?.received_at;
   const formal = (local: string) => r.host!.result + '-' + local;
-  return {
+  const relayIds = new Set(run.evidence.filter((e) => e.external_relay).map((e) => e.evidence_id));
+  const research: Research = {
     snapshot_id: r.snapshot.id,
     frozen_at: r.snapshot.at,
     host_model: run.config.profiles.host.model,
     claims: claims.map(({ claim_id, local_id, ...proposed }) => ({
       program: { claim_id, snapshot_id: r.snapshot!.id, taxonomy_version: 'v1' },
       proposed,
+      ...relayReferences([...proposed.support, ...proposed.opposition], relayIds),
     })),
     claim_totals: {
       corroborated: claims.filter((c) => c.status === 'corroborated').length,
@@ -294,4 +305,26 @@ export function projectResearch(run: Run, r: Results): Research | null {
         }
       : null,
   };
+  if (research.card && relayIds.size) {
+    const cited = new Set<string>();
+    const claimRefs = new Map(
+      research.claims.map((c) => [c.program.claim_id, c.relay_evidence_ids ?? []]),
+    );
+    walkObjects(research.card, (obj) => {
+      for (const key of ['basis', 'claims', 'evidence_refs', 'evidence_id']) {
+        for (const ref of [obj[key]].flat()) {
+          if (typeof ref !== 'string') continue;
+          if (relayIds.has(ref)) cited.add(ref);
+          for (const id of claimRefs.get(ref) ?? []) cited.add(id);
+        }
+      }
+    });
+    if (cited.size) research.card.relay_evidence_ids = [...cited];
+  }
+  return research;
+}
+
+function relayReferences(refs: string[], relayIds: Set<string>) {
+  const cited = [...new Set(refs.filter((id) => relayIds.has(id)))];
+  return cited.length ? { relay_evidence_ids: cited } : {};
 }

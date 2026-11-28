@@ -25,8 +25,10 @@ import { SurfTab } from './tabs/Surf';
 import { RoundtableTab, ReviewPanel } from './tabs/Roundtable';
 import { CardTab } from './tabs/Card';
 import { LaunchTab, LogTab } from './tabs/Simple';
+import { RelayTab } from './tabs/Relay';
 
-export type TabId = 'overview' | 'surf' | 'roundtable' | 'review' | 'card' | 'launch' | 'log';
+export type TabId =
+  'overview' | 'surf' | 'roundtable' | 'review' | 'card' | 'launch' | 'relay' | 'log';
 const TABS: { id: TabId; label: string }[] = [
   { id: 'overview', label: '概览' },
   { id: 'surf', label: '冲浪' },
@@ -34,6 +36,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: 'review', label: '盲审' },
   { id: 'card', label: '机会卡' },
   { id: 'launch', label: '落地方案' },
+  { id: 'relay', label: '补证' },
   { id: 'log', label: '日志' },
 ];
 
@@ -121,6 +124,13 @@ export function OpportunityView({
     };
   }, [api, runId, loadRun, onChanged]);
 
+  async function openRun(id: string) {
+    setDetail(await api.getOpportunity(opportunityId));
+    setRunId(id);
+    setTab('overview');
+    await onChanged();
+  }
+
   if (detail === undefined) return <Empty>加载中…</Empty>;
   if (detail === null) return <Empty>找不到这个机会。</Empty>;
   const { opportunity } = detail;
@@ -203,6 +213,7 @@ export function OpportunityView({
               {latestDecision
                 ? '流水线已跑完。可以在右上角改登记的决策，历史会保留。'
                 : '流水线已跑完，正在等你决策：在右上角选择批准、暂停或放弃。程序不会替你决定。'}
+              {run.research?.card && ' 证据有缺口时，可以在“补证”页签让浏览器插件帮忙查证。'}
             </Notice>
           )}
           {run.state === 'failed' && (
@@ -263,6 +274,7 @@ export function OpportunityView({
               />
             )}
             {tab === 'launch' && <LaunchTab run={run} />}
+            {tab === 'relay' && <RelayTab api={api} run={run} onOpenRun={openRun} />}
             {tab === 'log' && <LogTab run={run} />}
           </div>
         </>
@@ -514,6 +526,11 @@ function RunInfo({
           ? '深挖模式'
           : `发现模式 · ${LENS_LABEL[run.config.discovery_lens ?? 'combined']}`}
       </span>
+      {run.relay && (
+        <span className="bullet" title="证据为原运行的冻结快照加上导入的外部代理证据">
+          补证运行 · 来自 <span className="mono">{run.relay.source_run_id}</span>
+        </span>
+      )}
       {run.trend_window && (
         <span className="bullet" title="本次运行固定的热点窗口（北京时间）">
           热点窗口 {run.trend_window.start_date} 至 {run.trend_window.end_date}

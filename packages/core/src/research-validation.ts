@@ -1,6 +1,6 @@
 import { formulas, type Artifact, type LaunchEconomicsD2 } from '@radar/contracts';
 import { questions } from './role-data.js';
-import { evidenceNumber, pinnedCandidate } from './economics-inputs.js';
+import { evidenceNumber, pinnedCandidate, supportedRelayPrice } from './economics-inputs.js';
 import { economicsAvailability, inputUnit } from './metrics.js';
 import type { Check, ValidationInput } from './validation-context.js';
 
@@ -139,6 +139,22 @@ export function validateResearch(
       'unsafe automation for step kind',
     ),
   );
+  for (const [i, material] of d.sourcing.entries()) {
+    for (const [j, option] of material.options.entries()) {
+      const cost = option.cost;
+      const cited = c.evidence.filter((e) => cost.evidence_refs.includes(e.evidence_id));
+      if (
+        cost.kind !== 'unavailable' &&
+        (cited.some((e) => e.external_relay) ||
+          (c.relay_run && (cost.kind === 'observed' || !cited.length)))
+      )
+        check(
+          supportedRelayPrice(cost, cited),
+          'sourcing[' + i + '].options[' + j + '].cost',
+          'relayed costs require an excerpt-backed observed price',
+        );
+    }
+  }
   if (d.status === 'completed') {
     check(d.workflow.length, 'workflow', 'completed research requires workflow');
     check(

@@ -1,7 +1,5 @@
 import {
   roleArtifactSchema,
-  positivePlatformCounter,
-  validTransactionFields,
   roleKey,
   roleSchemas,
   reviewTopics,
@@ -13,8 +11,9 @@ import {
   type LaunchEconomicsD2,
   type EditorCard,
 } from '@radar/contracts';
+import { supportsPaymentLevel } from './assessment.js';
 import { questions, registeredClaims, walkObjects } from './role-data.js';
-import { quotedPrice } from './economics-inputs.js';
+import { quotedPrice, supportedRelayPrice } from './economics-inputs.js';
 import { inTrendWindow } from './research.js';
 import { numericMentions } from './numeric-text.js';
 import type { Check, ValidationInput } from './validation-context.js';
@@ -137,32 +136,15 @@ function checkVariants(variants: HostOutput['compliant_variants'], check: Check)
       );
 }
 function checkPayment(level: EditorCard['evidence_level'], c: ValidationInput, check: Check) {
-  if (level.level < 'E2') return;
+  const grade = level.level;
+  if (grade !== 'E2' && grade !== 'E3') return;
   const basis = c.evidence.filter((e) => level.basis.includes(e.evidence_id));
-  const qualified = basis.some((e) => {
-    const p = e.model_proposal;
-    if (!p) return false;
-    if (p.proposed_type === 'reported_transaction')
-      return (
-        validTransactionFields(p.transaction_fields, e.excerpt) ||
-        (e.assessment?.provenance_status === 'independent' &&
-          e.assessment.semantic_status === 'assessed' &&
-          e.assessment.assessed_type === 'reported_transaction' &&
-          e.assessment.quote_match_status === 'matched')
-      );
-    return (
-      level.level === 'E2' &&
-      (p.proposed_type === 'explicit_paid_request' ||
-        p.proposed_type === 'buyer_budget' ||
-        (p.proposed_type === 'platform_sales' &&
-          positivePlatformCounter(p.platform_counter, e.excerpt)))
-    );
-  });
+  const qualified = basis.some((e) => supportsPaymentLevel(e, grade));
   check(
     qualified,
     'evidence_level.basis',
     level.level === 'E3'
-      ? 'E3 requires transaction fields or independent transaction confirmation'
+      ? 'E3 requires non-relayed transaction fields or independent transaction confirmation'
       : 'E2 requires payment evidence',
   );
 }
@@ -337,7 +319,17 @@ function structure(a: Artifact, c: ValidationInput, check: Check) {
       for (const [i, n] of card.numbers.entries()) {
         const path = 'numbers[' + i + ']';
         const sources = c.evidence.filter((e) => n.evidence_refs.includes(e.evidence_id));
+        const usesRelay = sources.some((e) => e.external_relay);
         if (
+          n.kind !== 'unavailable' &&
+          (usesRelay || (c.relay_run && (n.metric === 'observed_price' || !sources.length)))
+        ) {
+          check(
+            n.metric === 'observed_price' && supportedRelayPrice(n, sources),
+            path,
+            'relayed evidence requires an excerpt-backed observed price',
+          );
+        } else if (
           n.kind !== 'unavailable' &&
           sources.length &&
           sources.every(

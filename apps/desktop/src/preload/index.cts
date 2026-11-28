@@ -8,6 +8,10 @@ async function request<T>(channel: C, ...args: unknown[]): Promise<T> {
   return reply.value;
 }
 const api: RadarApi = {
+  generateRelayRequest: (...args) => request(C.generateRelayRequest, ...args),
+  listRelayRequests: (...args) => request(C.listRelayRequests, ...args),
+  previewRelayImport: (...args) => request(C.previewRelayImport, ...args),
+  confirmRelayImport: (...args) => request(C.confirmRelayImport, ...args),
   getOperatingParameters: (...args) => request(C.getOperatingParameters, ...args),
   saveOperatingParameters: (...args) => request(C.saveOperatingParameters, ...args),
   recalculateEconomics: (...args) => request(C.recalculateEconomics, ...args),

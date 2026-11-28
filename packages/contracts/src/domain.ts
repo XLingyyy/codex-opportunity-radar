@@ -134,30 +134,51 @@ export const proposalSchema = z.strictObject({
   proposed_claim: note.optional(),
   reason_refs: refs,
 });
+export const relayPriceSchema = z.strictObject({
+  kind: z.enum(['offer', 'budget', 'transaction']),
+  display: z.string().min(1).max(128).regex(/\S/u),
+});
+export const relayProvenanceSchema = z.strictObject({
+  max_evidence_level: z.literal('E2'),
+  request_id: uuid,
+  question_id: id,
+  observed_at: timestamp,
+  published_at: z.string().min(1).max(80).nullable(),
+  price: relayPriceSchema.optional(),
+});
+const observationReceipt = {
+  evidence_id: id,
+  submission_id: uuid,
+  received_at: timestamp,
+  committed_at: timestamp,
+  commit_seq: positive,
+  observed_at: timestamp.nullable(),
+  published_at: timestamp.nullable(),
+  capture_id: id.nullable(),
+  confirmed_source_url: z.string().nullable(),
+  captured_content: z
+    .strictObject({
+      source_record_id: id.nullable(),
+      excerpt: note,
+      locator: label,
+      context: note.nullable(),
+      language: label,
+    })
+    .nullable(),
+  content_hash: id.nullable(),
+  redaction_status: z.enum(['unknown', 'redacted']),
+};
 export const sourceObservationSchema = z.strictObject({
   model_proposal: proposalSchema,
-  program: bindingSchema.safeExtend({
-    evidence_id: id,
-    submission_id: uuid,
-    received_at: timestamp,
-    committed_at: timestamp,
-    commit_seq: positive,
-    observed_at: timestamp.nullable(),
-    published_at: timestamp.nullable(),
-    capture_id: id.nullable(),
-    confirmed_source_url: z.string().nullable(),
-    captured_content: z
-      .strictObject({
-        source_record_id: id.nullable(),
-        excerpt: note,
-        locator: label,
-        context: note.nullable(),
-        language: label,
-      })
-      .nullable(),
-    content_hash: id.nullable(),
-    redaction_status: z.enum(['unknown', 'redacted']),
-  }),
+  program: z.union([
+    bindingSchema.safeExtend(observationReceipt),
+    z.strictObject({
+      workspace_id: id,
+      run_id: id,
+      external_relay: relayProvenanceSchema,
+      ...observationReceipt,
+    }),
+  ]),
 });
 export type SourceObservation = z.infer<typeof sourceObservationSchema>;
 export const assessmentSchema = z.strictObject({

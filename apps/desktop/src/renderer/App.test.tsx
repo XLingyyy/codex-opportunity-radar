@@ -279,4 +279,90 @@ describe('renderer with the synthetic mock API', () => {
     await waitFor(() => expect(configs).toHaveLength(1));
     expect(configs[0]).toMatchObject({ mode: 'discovery', discovery_lens: 'trend' });
   });
+
+  it('opens the relay run from a completed relay request', async () => {
+    window.location.hash = '#op/OR-7E09/relay/RUN-T09';
+    render(<App />);
+    expect(await screen.findByText('已导入')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '打开补证运行' }));
+    await waitFor(() =>
+      expect((screen.getByLabelText('切换运行') as HTMLSelectElement).value).toBe('RUN-T09-RELAY'),
+    );
+    expect(screen.getByText(/补证运行 · 来自/)).toBeTruthy();
+  });
+
+  it('rejects a malformed relay reply, previews a valid one and imports the chosen rows', async () => {
+    const base = createMockApi();
+    const confirmed: string[][] = [];
+    window.radar = {
+      ...base,
+      confirmRelayImport: async (id, preview, rows) => {
+        confirmed.push(rows);
+        return base.confirmRelayImport(id, preview, rows);
+      },
+    };
+    window.location.hash = '#op/OR-7E09/relay/RUN-T09-RELAY';
+    render(<App />);
+    expect(await screen.findByText('待导入')).toBeTruthy();
+    expect(screen.getByText('本运行导入的外部代理证据（1）')).toBeTruthy();
+    expect(screen.getByText('外部代理转交')).toBeTruthy();
+
+    const box = screen.getByLabelText('插件回复的 JSON');
+    fireEvent.change(box, { target: { value: '{"format_version": 2}' } });
+    fireEvent.click(screen.getByRole('button', { name: '校验并预览' }));
+    expect(await screen.findByText(/回复没有通过校验/)).toBeTruthy();
+    expect(confirmed).toHaveLength(0);
+
+    const [request] = await base.listRelayRequests({ run_id: 'RUN-T09-RELAY' });
+    const reply = {
+      format_version: 1,
+      request_id: request!.request_id,
+      answers: request!.questions.map((q, i) =>
+        i
+          ? {
+              question_id: q.question_id,
+              status: 'blocked',
+              reason: '页面要求验证码，已停止查看。',
+            }
+          : {
+              question_id: q.question_id,
+              status: 'found',
+              observations: [
+                {
+                  source_url: 'https://shop.example/a',
+                  excerpt: '桌游收纳，120 人付款',
+                  locator: '标题下方',
+                  published_at: null,
+                  observed_at: '2026-11-28T15:10:00+08:00',
+                  proposed_type: 'platform_sales',
+                  platform_counter: { kind: 'payers', display: '120 人付款' },
+                },
+                {
+                  source_url: 'https://shop.example/b',
+                  excerpt: '收纳盒 ¥19.9',
+                  locator: '价格区',
+                  published_at: null,
+                  observed_at: '2026-11-28T15:11:00+08:00',
+                  proposed_type: 'seller_offer',
+                  price: { kind: 'offer', display: '¥19.9' },
+                },
+              ],
+            },
+      ),
+    };
+    fireEvent.change(box, { target: { value: JSON.stringify(reply) } });
+    fireEvent.click(screen.getByRole('button', { name: '校验并预览' }));
+    expect(await screen.findByText('付款人数：120 人付款')).toBeTruthy();
+    expect(screen.getAllByText('被挡住').length).toBe(request!.questions.length - 1);
+    const second = screen.getByLabelText(/收录 Q1\.2/) as HTMLInputElement;
+    expect(second.checked).toBe(true);
+    fireEvent.click(second);
+    fireEvent.click(screen.getByRole('button', { name: '导入 1 条并从圆桌开始新运行' }));
+    await waitFor(() => expect(confirmed).toEqual([['Q1.1']]));
+    await waitFor(() =>
+      expect((screen.getByLabelText('切换运行') as HTMLSelectElement).value).not.toBe(
+        'RUN-T09-RELAY',
+      ),
+    );
+  });
 });

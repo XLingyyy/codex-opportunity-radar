@@ -1,5 +1,9 @@
 // Inlined by TypeScript in the sandboxed CommonJS preload.
 export const enum DesktopChannel {
+  generateRelayRequest = 'radar:generateRelayRequest',
+  listRelayRequests = 'radar:listRelayRequests',
+  previewRelayImport = 'radar:previewRelayImport',
+  confirmRelayImport = 'radar:confirmRelayImport',
   getOperatingParameters = 'radar:getOperatingParameters',
   saveOperatingParameters = 'radar:saveOperatingParameters',
   recalculateEconomics = 'radar:recalculateEconomics',

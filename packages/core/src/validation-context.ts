@@ -20,7 +20,12 @@ export interface ValidationInput {
       'proposed_type' | 'buyer_voice' | 'transaction_fields' | 'platform_counter'
     > & { claimed_published_at?: string | null };
     received_at?: string;
+    external_relay?: Extract<
+      SourceObservation['program'],
+      { external_relay: unknown }
+    >['external_relay'];
   }[];
+  relay_run?: boolean;
   user_params?: OperatingParameter[];
   hasOperatingScope?: boolean;
   trend_window?: Run['trend_window'];

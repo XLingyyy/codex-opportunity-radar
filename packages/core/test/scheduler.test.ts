@@ -12,6 +12,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   Scheduler,
+  prepareRun,
+  followProjection,
+  listRelayRequests,
   WorkspaceWriter,
   loadRules,
   operatingParameters,
@@ -36,6 +39,8 @@ import {
   type Tool,
   type Envelope,
   type RunConfig,
+  type RelayObservation,
+  type RelayRequest,
 } from '@radar/contracts';
 import { proposal } from '../../gateway/test/support.js';
 
@@ -132,6 +137,376 @@ function restart(path = dir) {
   scheduler = open();
 }
 const events = (name: string) => writer.readFrom(1).filter((event) => event.event_type === name);
+function relayIntake() {
+  return scheduler.relay('ws');
+}
+function completedRelaySource() {
+  const { config: input, opportunity } = prepareRun(followProjection(writer)(), config());
+  const parent = scheduler.start(
+    'ws',
+    input,
+    { activeMs: 120000, deadlineMs: 180000 },
+    opportunity,
+  );
+  const surfer = jobs()[0]!;
+  const page = 'https://shop.example/listing?item=41';
+  const first = submit(surfer, page).evidence_id;
+  const other = submit(surfer, page + '#details', {
+    idempotency_key: 'second',
+    excerpt: '公开规格与交付介绍。',
+  }).evidence_id;
+  const duplicate = submit(surfer, page + '#copy', { idempotency_key: 'dup' }).evidence_id;
+  writer.submit(surfer.token, 'report_gap', {
+    idempotency_key: 'gap',
+    message: '缺少平台销量',
+    next_action: '需要脱敏材料',
+    evidence_refs: [first],
+  });
+  writer.submit(surfer.token, 'report_gap', {
+    idempotency_key: 'gap-repeat',
+    message: '缺少平台销量',
+    next_action: '需要脱敏材料',
+    evidence_refs: [first],
+  });
+  writer.submit(surfer.token, 'report_gap', {
+    idempotency_key: 'hours',
+    message: '需补时薪回报',
+    next_action: '需要经营资料',
+    evidence_refs: [],
+  });
+  const report = roleSchemas.surfer.parse(roleFixture(surfer));
+  report.blocked_sources = [{ locator: 'https://shop.example/blocked', reason: 'login_required' }];
+  launcher.live.delete(surfer.binding.attempt_id);
+  scheduler.settle('ws', surfer.binding.attempt_id, 'completed', report);
+  while (jobs()[0]!.binding.role !== 'researcher') finish(jobs()[0]!);
+  const extra = submit(jobs()[0]!, 'https://research.example/d1').evidence_id;
+  drain();
+  return { parent, page, first, other, duplicate, extra };
+}
+const relayRow = {
+  source_url: 'https://shop.example/listing?item=41',
+  locator: '页面计数',
+  excerpt: '83 人付款',
+  observed_at: '2026-11-28T12:00:00+08:00',
+  published_at: '2026年11月27日',
+  proposed_type: 'platform_sales',
+  source_channel: 'marketplace',
+  platform_counter: { kind: 'payers', display: '83 人付款' },
+} as const;
+function relayResponse(request: RelayRequest, rows: RelayObservation[] = [relayRow]) {
+  return {
+    format_version: 1,
+    request_id: request.request_id,
+    answers: request.questions.map((q, i) =>
+      i === 0
+        ? { question_id: q.question_id, status: 'found', observations: rows }
+        : {
+            question_id: q.question_id,
+            status: i % 2 ? 'blocked' : 'not_found',
+            reason: i % 2 ? '需要验证码' : '页面没有价格',
+          },
+    ),
+  };
+}
+it('pins observable gaps and the copyable template on the request stream across a workspace reopen', () => {
+  const { parent, page } = completedRelaySource();
+  const original = scheduler.inspect('ws', parent).run;
+  const intake = relayIntake();
+  const request = intake.generate(parent);
+  expect(request.questions[0]).toMatchObject({
+    question_id: 'Q1',
+    origin: 'reported_gap',
+    suggested_urls: [page],
+    return_fields: expect.arrayContaining(['platform_counter']),
+  });
+  expect(request.questions.map((q) => q.origin)).toEqual(
+    expect.arrayContaining(['reported_gap', 'card_gap', 'cheapest_test', 'blocked_page']),
+  );
+  expect(request.questions.filter((q) => q.origin === 'reported_gap')).toHaveLength(1);
+  expect(request.prompt).toContain(request.request_id);
+  expect(request.prompt).toContain('"additionalProperties": false');
+  expect(request.prompt).not.toContain('时薪回报');
+  expect(request.prompt).not.toContain('{{request_json}}');
+  expect(intake.generate(parent)).toEqual(request);
+  expect(events('RelayRequested')).toHaveLength(1);
+  expect(events('RelayRequested')[0]!.stream_id).toBe(request.request_id);
+  restart();
+  const view = followProjection(writer)();
+  expect(listRelayRequests(view, { run_id: parent })).toEqual([request]);
+  expect(listRelayRequests(view, { opportunity_id: request.opportunity_id })).toEqual([request]);
+  expect(view.runs.get(parent)).toEqual(original);
+});
+it('rejects malformed, out-of-scope, private or fabricated relay fields without any durable side effects', () => {
+  const { parent } = completedRelaySource();
+  const intake = relayIntake();
+  const req = intake.generate(parent);
+  const before = writer.readFrom(1);
+  const response = relayResponse(req);
+  const withRow = (row: object) => ({
+    ...response,
+    answers: [{ ...response.answers[0], observations: [row] }, ...response.answers.slice(1)],
+  });
+  const unknown = randomUUID();
+  const cases: [unknown, string][] = [
+    [{ ...response, format_version: 2 }, 'format_version'],
+    [{ ...response, request_id: unknown }, 'request_id'],
+    [
+      {
+        ...response,
+        answers: [{ ...response.answers[0], question_id: 'Q6' }, ...response.answers.slice(1)],
+      },
+      'question_id',
+    ],
+    [{ ...response, answers: [response.answers[0], response.answers[0]] }, 'question_id'],
+    [{ ...response, answers: response.answers.slice(1) }, 'answers'],
+    [{ ...response, approve: true }, '$'],
+    [{ ...response, config: config() }, '$'],
+    [withRow({ ...relayRow, source_url: 'file:///private' }), 'source_url'],
+    [withRow({ ...relayRow, source_url: 'https://user:pass@shop.example/path' }), 'source_url'],
+    [withRow({ ...relayRow, source_url: 'http://127.1/private' }), 'source_url'],
+    [withRow({ ...relayRow, source_url: 'https://shop.example/path?token=secret' }), 'source_url'],
+    [withRow({ ...relayRow, locator: undefined }), 'locator'],
+    [withRow({ ...relayRow, excerpt: '长'.repeat(1025) }), 'excerpt'],
+    [withRow({ ...relayRow, observed_at: '昨天' }), 'observed_at'],
+    [
+      withRow({ ...relayRow, observed_at: '2026-11-28T00:00:00.' + '1'.repeat(70) + 'Z' }),
+      'observed_at',
+    ],
+    [withRow({ ...relayRow, locator: 18 }), 'locator'],
+    [
+      withRow({ ...relayRow, platform_counter: { kind: 'payers', display: '3 人付款' } }),
+      'platform_counter',
+    ],
+    [withRow({ ...relayRow, buyer_voice: { kind: 'other', quote: '伪造' } }), 'buyer_voice'],
+    [withRow({ ...relayRow, price: { kind: 'offer', display: '99元' } }), 'price.display'],
+    [
+      withRow({ ...relayRow, excerpt: '报价 129元', price: { kind: 'offer', display: '29元' } }),
+      'price.display',
+    ],
+    [
+      withRow({ ...relayRow, platform_counter: { ...relayRow.platform_counter, account: '私密' } }),
+      'platform_counter',
+    ],
+  ];
+  for (const field of [
+    'nickname',
+    'avatar',
+    'contact',
+    'chat',
+    'order_id',
+    'account',
+    'evidence_id',
+    'binding',
+    'approval',
+    'rules',
+    'budget',
+    'enabled',
+  ])
+    cases.push([withRow({ ...relayRow, [field]: 'private' }), 'observations']);
+  for (const [bad, field] of cases) {
+    const result = intake.preview(req.request_id, JSON.stringify(bad));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.errors.some((e) => e.path.includes(field))).toBe(true);
+  }
+  for (const body of ['{', ' '.repeat(131073)])
+    expect(intake.preview(req.request_id, body).ok).toBe(false);
+  expect(intake.preview(unknown, JSON.stringify(response))).toMatchObject({
+    ok: false,
+    errors: [{ path: '$.request_id' }],
+  });
+  const preview = intake.preview(req.request_id, JSON.stringify(response));
+  if (!preview.ok) throw new Error('Expected valid preview');
+  for (const selected of [[], ['Q6.4'], ['Q1.1', 'Q1.1']])
+    expect(() => intake.confirm(req.request_id, preview.preview_id, selected)).toThrow();
+  expect(() => intake.confirm(req.request_id, unknown, ['Q1.1'])).toThrow();
+  const empty = intake.preview(
+    req.request_id,
+    JSON.stringify({
+      ...response,
+      answers: req.questions.map((q) => ({
+        question_id: q.question_id,
+        status: 'not_found',
+        reason: '页面无记录',
+      })),
+    }),
+  );
+  expect(empty).toMatchObject({ ok: true, observations: [] });
+  if (empty.ok)
+    expect(() => intake.confirm(req.request_id, empty.preview_id, [])).toThrow('至少选择');
+  intake.preview(req.request_id, '{');
+  expect(() => intake.confirm(req.request_id, preview.preview_id, ['Q1.1'])).toThrow('预览');
+  expect(writer.readFrom(1)).toEqual(before);
+});
+it('rejects selected duplicates and a changed parent digest before accepting the relay', () => {
+  const { parent, page } = completedRelaySource();
+  const intake = relayIntake();
+  const request = intake.generate(parent);
+  const old = {
+    source_url: page + '#extra',
+    excerpt: proposal.excerpt,
+    locator: '原文',
+    published_at: null,
+    observed_at: relayRow.observed_at,
+    proposed_type: 'unknown' as const,
+  };
+  const json = JSON.stringify(
+    relayResponse(request, [old, relayRow, { ...relayRow, source_url: page + '#sales' }]),
+  );
+  const preview = intake.preview(request.request_id, '\uFEFF' + json);
+  if (!preview.ok) throw new Error(JSON.stringify(preview.errors));
+  expect(preview.observations.map((r) => r.already_frozen)).toEqual([true, false, false]);
+  const original = writer.readFrom(1);
+  for (const selection of [['Q1.1'], ['Q1.2', 'Q1.3']])
+    expect(() => intake.confirm(request.request_id, preview.preview_id, selection)).toThrow('重复');
+  expect(writer.readFrom(1)).toEqual(original);
+  const snapshot = scheduler.inspect('ws', parent).snapshot!;
+  writer.append({
+    stream_id: parent,
+    event_type: 'EvidenceSnapshotFrozen',
+    idempotency_key: 'invalid-digest-fixture',
+    payload: { ...snapshot, content_hash: '0'.repeat(64) },
+  });
+  const prefix = writer.readFrom(1);
+  expect(() => intake.confirm(request.request_id, preview.preview_id, ['Q1.2'])).toThrow('摘要');
+  expect(writer.readFrom(1)).toEqual(prefix);
+  expect(followProjection(writer)().relayRequests.get(request.request_id)?.status).toBe('pending');
+});
+it('atomically admits selected relay excerpts, recovers the child and keeps inherited gateway reads inside the blind snapshot', () => {
+  const { parent, page, first, other, duplicate, extra } = completedRelaySource();
+  const baseline = scheduler.inspect('ws', parent);
+  const intake = relayIntake();
+  const req = intake.generate(parent);
+  const excludedText = '剔除的私有测试串';
+  const chosen: RelayObservation = {
+    source_url: page + '#price',
+    locator: '公开买方需求',
+    excerpt: '买方预算29元。' + injection,
+    price: { kind: 'budget', display: '29元' },
+    buyer_voice: { kind: 'other', quote: '买方预算29元。' },
+    proposed_type: 'buyer_budget',
+    observed_at: relayRow.observed_at,
+    published_at: null,
+  };
+  const response = JSON.stringify(
+    relayResponse(req, [
+      { ...chosen, excerpt: excludedText, price: undefined, buyer_voice: undefined },
+      chosen,
+      relayRow,
+    ]),
+  );
+  const prefix = writer.readFrom(1);
+  const preview = intake.preview(req.request_id, response);
+  if (!preview.ok) throw new Error(JSON.stringify(preview.errors));
+  expect(preview.unanswered.length).toBe(req.questions.length - 1);
+  preview.observations[1]!.observation.excerpt = 'UI 修改';
+  expect(writer.readFrom(1)).toEqual(prefix);
+  const child = intake.confirm(req.request_id, preview.preview_id, ['Q1.2', 'Q1.3']).run_id;
+  expect(intake.preview(req.request_id, response)).toMatchObject({
+    ok: false,
+    errors: [{ message: '请求已完成' }],
+  });
+  expect(() => intake.confirm(req.request_id, preview.preview_id, ['Q1.2'])).toThrow('已完成');
+  expect(events('RelayRequested')).toHaveLength(1);
+  const orders = jobs();
+  expect(orders.map((o) => o.binding.role)).toEqual(['host', 'reviewer']);
+  const [budgetId, counterId] = scheduler
+    .inspect('ws', child)
+    .run.evidence.filter((e) => e.external_relay)
+    .map((e) => e.evidence_id) as [string, string];
+  const ids = [first, other, budgetId, counterId];
+  const state = scheduler.inspect('ws', child);
+  expect(state.run).toMatchObject({
+    config: baseline.run.config,
+    trend_window: baseline.run.trend_window,
+    stages: { surfing: 'skipped' },
+    workers: [],
+    coverage: { sources: 1, buyers: 0 },
+  });
+  expect(state.plan.active_ms).toBe(baseline.plan.active_ms);
+  expect(state.plan.initial_rules).toEqual(baseline.plan.initial_rules);
+  expect(state.snapshot?.evidence_snapshot_id).not.toBe(baseline.snapshot?.evidence_snapshot_id);
+  expect(state.snapshot?.evidence_ids).toEqual(ids);
+  for (const order of orders) {
+    expect(order.evidence_ids).toEqual(ids);
+    expect(order.untrusted_fields).toEqual(
+      expect.arrayContaining([
+        'evidence[*].external_relay',
+        'evidence[*].excerpt',
+        'evidence[*].model_proposal',
+      ]),
+    );
+    expect(order.evidence[2]).toMatchObject({
+      excerpt: chosen.excerpt,
+      external_relay: { request_id: req.request_id, price: chosen.price },
+      verification_status: 'pending',
+    });
+    expect(order.evidence[3]).toMatchObject({
+      external_relay: { published_at: relayRow.published_at },
+      published_at: null,
+      sales_notice: '平台展示、未独立核实',
+    });
+    expect(order.artifacts).toEqual([]);
+    expect(order.input_artifacts).toEqual([]);
+    expect(writer.submit(order.token, 'read_evidence', { id: first })).toEqual(order.evidence[0]);
+    for (const id of [duplicate, extra])
+      expect(() => writer.submit(order.token, 'read_evidence', { id })).toThrow('reference');
+    expect(() => writer.submit(order.token, 'submit_evidence', proposal)).toThrow();
+  }
+  const host = orders[0]!,
+    reviewer = orders[1]!;
+  const hostOutput = roleSchemas.host.parse(roleFixture(host));
+  hostOutput.claims[0]!.support = [budgetId];
+  launcher.live.delete(host.binding.attempt_id);
+  scheduler.settle('ws', host.binding.attempt_id, 'completed', hostOutput);
+  expect(() =>
+    writer.submit(reviewer.token, 'read_evidence', {
+      id: events('AttemptSettled').at(-1)!.event_id,
+    }),
+  ).toThrow('reference');
+  finish(reviewer);
+  finish(jobs()[0]!);
+  const d1 = jobs()[0]!;
+  expect(d1.binding.variant).toBe('d1');
+  expect(writer.submit(d1.token, 'read_evidence', { id: budgetId })).toMatchObject({
+    excerpt: chosen.excerpt,
+  });
+  expect(() => writer.submit(d1.token, 'read_evidence', { id: counterId })).toThrow('reference');
+  drain();
+  const done = scheduler.inspect('ws', child).run;
+  expect(done.research?.claims[0]?.relay_evidence_ids).toEqual([budgetId]);
+  expect(done.research?.card).toMatchObject({
+    relay_evidence_ids: [budgetId],
+    deferred_dimensions: ['hourly_return'],
+    launch: { d2: null },
+  });
+  expect(done.state).toBe('awaiting-decision');
+  expect(JSON.stringify(writer.readFrom(prefix.length + 1))).not.toContain(excludedText);
+  expect(scheduler.inspect('ws', parent)).toEqual(baseline);
+  const all = writer.readFrom(1);
+  restart();
+  expect(scheduler.inspect('ws', child).run).toEqual(done);
+  expect(writer.readFrom(1)).toEqual(all);
+  const commit = all.find((e) => e.stream_id === child)!;
+  const recoveryPath = mkdtempSync(join(dir, 'relay-prefix-'));
+  writeFileSync(
+    join(recoveryPath, 'events.jsonl'),
+    all
+      .slice(0, commit.seq)
+      .map((e) => JSON.stringify(e) + '\n')
+      .join(''),
+  );
+  restart(recoveryPath);
+  expect(scheduler.inspect('ws', child).snapshot).toMatchObject({
+    evidence_ids: ids,
+    content_hash: state.snapshot!.content_hash,
+  });
+  expect(jobs().map((o) => o.binding.role)).toEqual(['host', 'reviewer']);
+  expect(listRelayRequests(followProjection(writer)(), { run_id: parent })[0]).toMatchObject({
+    status: 'completed',
+    new_run_id: child,
+  });
+});
+
 it('runs five surfers in three slots, freezes actual submissions and reveals only after both results', () => {
   const run = scheduler.start('ws', { ...config(), surfers: 5 });
   expect(jobs()).toHaveLength(3);

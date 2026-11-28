@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { backendFailureKind } from './failure.js';
+import type { RelayPreview, RelayRequestView, RelayScope } from './relay.js';
 import {
   assessmentSchema,
   claimSchema,
@@ -8,6 +9,7 @@ import {
   trendWindow,
   evidenceType,
   proposalSchema,
+  relayProvenanceSchema,
   refs,
   id,
   label,
@@ -46,6 +48,7 @@ export const workerSchema = z.strictObject({
 });
 export const evidenceRow = z.strictObject({
   evidence_id: id,
+  external_relay: relayProvenanceSchema.optional(),
   title: label,
   domain: label,
   assessment: assessmentSchema,
@@ -73,6 +76,7 @@ export const researchSchema = z
     host_model: label,
     claims: z.array(
       claimSchema.extend({
+        relay_evidence_ids: z.array(id).optional(),
         proposed: claimSchema.shape.proposed.extend({
           topic: hostOutputSchema.shape.claims.element.shape.topic.optional(),
           critical: z.boolean().optional(),
@@ -106,6 +110,7 @@ export const researchSchema = z
       .nullable(),
     card: z
       .strictObject({
+        relay_evidence_ids: z.array(id).optional(),
         buyer_motives: z
           .array(
             z.strictObject({
@@ -189,6 +194,7 @@ export const researchSchema = z
   );
 export const runSchema = z.strictObject({
   run_id: id,
+  relay: z.strictObject({ request_id: uuid, source_run_id: id, source_snapshot_id: id }).optional(),
   config: runConfigSchema,
   started_at: timestamp,
   trend_window: trendWindow.optional(),
@@ -321,6 +327,10 @@ export const externalUrlSchema = z.url({ protocol: /^https?$/ });
 export type WorkspaceInfo = z.infer<typeof workspaceInfoSchema>;
 import type { ParameterSnapshot, EconomicsHistoryEntry } from './operating-parameters.js';
 export interface RadarApi {
+  generateRelayRequest(runId: string): Promise<RelayRequestView>;
+  listRelayRequests(scope: RelayScope): Promise<RelayRequestView[]>;
+  previewRelayImport(requestId: string, json: string): Promise<RelayPreview>;
+  confirmRelayImport(requestId: string, previewId: string, selected: string[]): Promise<Run>;
   getOperatingParameters(
     opportunityId: string,
     version?: string | null,

@@ -21,6 +21,7 @@ import {
   parameterSnapshotSchema,
   type RadarApi,
   type RunConfig,
+  type RelayScope,
 } from '@radar/contracts';
 import { BackendError, CodexWorkerLauncher, type Command } from '@radar/codex-backend';
 import {
@@ -38,6 +39,8 @@ import {
   opportunityDetail,
   manualTasks,
   followProjection,
+  RelayError,
+  listRelayRequests,
   type WorkerLauncher,
 } from '@radar/core';
 import { Capabilities } from './capabilities.js';
@@ -209,7 +212,31 @@ export class DesktopHost implements RadarApi {
   async createVariantRun(runId: string, index: number) {
     return this.startRun({ runId, index });
   }
-  private startRun(input: RunConfig | { runId: string; index: number }) {
+  async generateRelayRequest(runId: string) {
+    const s = this.current();
+    try {
+      return s.scheduler.relay(s.entry.workspace_id).generate(runId);
+    } catch (error) {
+      if (error instanceof RelayError) throw new UserError(error.message);
+      throw error;
+    }
+  }
+  async listRelayRequests(scope: RelayScope) {
+    return structuredClone(listRelayRequests(this.current().readView(), scope));
+  }
+  async previewRelayImport(requestId: string, json: string) {
+    const s = this.current();
+    return s.scheduler.relay(s.entry.workspace_id).preview(requestId, json);
+  }
+  async confirmRelayImport(requestId: string, previewId: string, selected: string[]) {
+    return this.startRun({ requestId, previewId, selected });
+  }
+  private startRun(
+    input:
+      | RunConfig
+      | { runId: string; index: number }
+      | { requestId: string; previewId: string; selected: string[] },
+  ) {
     return this.serial(async () => {
       const s = this.current();
       const cache = await this.options.capabilities.cached();
@@ -217,6 +244,16 @@ export class DesktopHost implements RadarApi {
       s.launcher.updateCapability(cache.report, cache.cmd);
       if (!capabilityEnabled(cache.report, 'research'))
         throw new UserError('请先在‘能力与权限’中完成检查');
+      if ('requestId' in input) {
+        try {
+          return s.scheduler
+            .relay(s.entry.workspace_id)
+            .confirm(input.requestId, input.previewId, input.selected);
+        } catch (error) {
+          if (error instanceof RelayError) throw new UserError(error.message);
+          throw error;
+        }
+      }
       const { config, opportunity } = prepareRun(s.readView(), input);
       const id = s.scheduler.start(s.entry.workspace_id, config, {}, opportunity);
       return structuredClone(s.readView().runs.get(id)!);

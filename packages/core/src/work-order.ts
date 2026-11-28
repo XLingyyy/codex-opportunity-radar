@@ -212,6 +212,7 @@ export function prepareWorkOrder(
     mode: current.run.config.mode,
     untrusted_fields: [
       ...workOrderUntrustedFields,
+      ...(evidence.some((e) => e.external_relay) ? ['evidence[*].external_relay'] : []),
       ...(binding.variant === 'd2' ? ['operating_scope'] : []),
     ],
     ...(binding.variant !== 'd2' && { market: current.run.config.market ?? null }),

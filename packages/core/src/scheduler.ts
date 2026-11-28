@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
+import { RelayIntake } from './relay-import.js';
 import {
   failureDetails,
   type FailureKind,
@@ -14,6 +16,7 @@ import {
   type EventName,
   type Opportunity,
   type RunConfigInput,
+  type RelayImport,
   type RunState,
   type StageState,
   type SurfResult,
@@ -35,10 +38,13 @@ import {
   evaluateRound,
   researchEvidence,
   snapshotItem,
+  snapshotMatches,
 } from './research.js';
+import { prepareRelayRun } from './relay-run.js';
+import { RelayError } from './relay-request.js';
 import { mustGet, type Projection } from './projection.js';
 
-import { loadRules } from './prompts.js';
+import { loadRules, loadRelayTemplate, pinRulesForGeneration } from './prompts.js';
 import { prepareWorkOrder, type WorkOrder } from './work-order.js';
 import {
   scheduledRun,
@@ -92,6 +98,7 @@ function waitingRetry(attempt: Attempt) {
 }
 export class StageRetryError extends Error {}
 export class Scheduler {
+  private readonly relaySessions = new Map<WorkspaceWriter, RelayIntake>();
   private readonly views = new Map<WorkspaceWriter, () => View>();
   private readonly limit: number;
   private readonly now: () => number;
@@ -152,6 +159,50 @@ export class Scheduler {
     });
     this.tick();
     return run.run_id;
+  }
+  relay(workspace: string) {
+    const writer = this.writer(workspace);
+    let session = this.relaySessions.get(writer);
+    if (!session) {
+      session = new RelayIntake(
+        () => this.view(writer).view,
+        (request) => emit(writer, request.request_id, 'RelayRequested', request),
+        (batch) => this.startRelay(workspace, batch),
+        loadRelayTemplate,
+        hostname(),
+      );
+      this.relaySessions.set(writer, session);
+    }
+    return session;
+  }
+  private startRelay(workspace: string, batch: RelayImport) {
+    const writer = this.writer(workspace);
+    const { view, runs } = this.view(writer);
+    const run = prepareRelayRun(view, batch.request_id);
+    const parentId = run.relay!.source_run_id;
+    const source = mustGet(view.frozenInputs, parentId);
+    const parent = runs.get(parentId);
+    const items = source.evidence_ids.map((id) => snapshotItem(mustGet(view.evidence, id)));
+    if (!snapshotMatches(items, source.content_hash, !parent?.plan.initial_rules))
+      throw new RelayError('原冻结快照摘要核对失败');
+    const pin = view.results.get(parentId)?.pin;
+    const initial_rules = pin
+      ? pin.rules.hourly_return_scoring === 'deferred'
+        ? pin
+        : pinRulesForGeneration(pin.rules, 'current')
+      : loadRules(writer.directory);
+    emit(writer, run.run_id, 'RunScheduled', {
+      workspace_id: workspace,
+      run,
+      initial_rules,
+      relay_import: batch,
+      tick: this.now(),
+      active_ms: parent?.plan.active_ms ?? run.config.max_minutes * 60000,
+      deadline_ms: parent?.plan.deadline_ms ?? run.config.max_minutes * 60000,
+      grace_ms: parent?.plan.grace_ms ?? 5000,
+    });
+    this.tick();
+    return mustGet(this.view(writer).view.runs, run.run_id);
   }
   inspect(workspace: string, runId: string) {
     return structuredClone(mustGet(this.view(this.writer(workspace)).runs, runId));
@@ -274,7 +325,11 @@ export class Scheduler {
       const allowed = new Set(b.role === 'surfer' ? [] : attempt.evidence_ids);
       if (b.role === 'surfer' || b.variant === 'd1')
         for (const e of state.view.evidence.values())
-          if (e.program.attempt_id === attemptId && e.program.run_id === b.run_id)
+          if (
+            'attempt_id' in e.program &&
+            e.program.attempt_id === attemptId &&
+            e.program.run_id === b.run_id
+          )
             allowed.add(e.program.evidence_id);
       const parameters = attempt.parameter_version
         ? operatingParameters(
@@ -285,6 +340,7 @@ export class Scheduler {
         : undefined;
       const validated = validateOutput(output, {
         binding: b,
+        relay_run: !!current.run.relay,
         user_params: parameters?.params,
         hasOperatingScope: !!parameters?.scope,
         results,
@@ -343,6 +399,7 @@ export class Scheduler {
   }
   close() {
     this.closed = true;
+    this.relaySessions.clear();
     clearTimeout(this.timer);
   }
   tick() {
@@ -403,6 +460,10 @@ export class Scheduler {
     return true;
   }
   private cancelRun(writer: WorkspaceWriter, current: ScheduledRun, reason: string) {
+    if (current.run.relay) {
+      emit(writer, current.run.run_id, 'RunCancelled', { reason, coverage: current.run.coverage });
+      return;
+    }
     const sources = researchEvidence(
       current.run.run_id,
       this.view(writer).view.evidence.values(),
@@ -590,6 +651,18 @@ export class Scheduler {
       return true;
     }
     if (run.state === 'roundtable' || run.state === 'blind-review') {
+      if (current.plan.relay_import && !current.snapshot) {
+        const evidence_ids = run.evidence.map((row) => row.evidence_id);
+        const frozen = evidence_ids.map((id) => snapshotItem(mustGet(state.view.evidence, id)));
+        const parent = mustGet(state.view.frozenInputs, run.relay!.source_run_id);
+        emit(writer, run.run_id, 'EvidenceSnapshotFrozen', {
+          evidence_snapshot_id: randomUUID(),
+          evidence_ids,
+          content_hash: contentHash(frozen),
+          absent_workers: parent.absent_workers,
+        });
+        return true;
+      }
       if (run.stages['blind-review'] === 'pending') {
         change(writer, current, 'blind-review', 'running', 'roundtable');
         return true;

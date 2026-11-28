@@ -816,6 +816,106 @@ it.each(['reviewer', 'editor'] as const)(
     ).not.toBeNull();
   },
 );
+it.each(['reviewer', 'editor'] as const)(
+  'requires a qualifying non-relayed transaction for %s E3, even with mixed citations',
+  (role) => {
+    const raw = role === 'reviewer' ? reviewer : editor;
+    const review = structuredClone(results.review!);
+    review.output.evidence_level.level = 'E3';
+    const reported = {
+      evidence_id: 'E1',
+      source_url: 'https://one.example/tx',
+      excerpt: '桌游收纳，实付12元',
+      model_proposal: {
+        proposed_type: 'reported_transaction' as const,
+        transaction_fields: { offering: '桌游收纳', payment: '实付12元' },
+      },
+    };
+    const relayed = {
+      ...reported,
+      external_relay: {
+        max_evidence_level: 'E2' as const,
+        request_id: 'relay',
+        question_id: 'Q1',
+        observed_at: '2026-11-28T10:00:00Z',
+        published_at: null,
+      },
+    };
+    const native = { ...reported, evidence_id: 'E2' };
+    const grade = (level: string, extra: ValidationInput['evidence'], basis: string[]) =>
+      validateOutput(
+        { ...raw, evidence_level: { ...raw.evidence_level, level, basis } },
+        {
+          ...ctx({ role }),
+          results: { ...results, review },
+          evidence: [relayed, ...extra],
+        },
+      ).artifact;
+    expect(grade('E2', [], ['E1'])).not.toBeNull();
+    expect(grade('E3', [], ['E1'])).toBeNull();
+    expect(grade('E3', [native], ['E1'])).toBeNull();
+    expect(
+      grade('E3', [{ ...native, model_proposal: { proposed_type: 'pain_signal' } }], ['E1', 'E2']),
+    ).toBeNull();
+    expect(grade('E3', [native], ['E1', 'E2'])).not.toBeNull();
+  },
+);
+it('accepts only excerpt-backed prices in card figures and D1 costs that cite relay observations', () => {
+  const source = {
+    ...evidence[0]!,
+    external_relay: {
+      max_evidence_level: 'E2' as const,
+      request_id: 'relay',
+      question_id: 'Q1',
+      observed_at: '2026-11-28T10:00:00Z',
+      published_at: null,
+    },
+  };
+  const record = {
+    ...computeFormula('reachable_orders_v1', []),
+    kind: 'observed' as const,
+    estimate: 1250,
+    unit: '分',
+    metric: 'observed_price',
+    evidence_refs: ['E1'],
+    missing_inputs: [],
+  };
+  const validate = (estimate: number, metric: string) =>
+    validateOutput(
+      { ...editor, numbers: [{ ...record, estimate, metric }] },
+      { ...ctx({ role: 'editor' }), evidence: [source] },
+    ).artifact;
+  expect(validate(1250, 'observed_price')).not.toBeNull();
+  expect(validate(1823, 'observed_price')).toBeNull();
+  expect(validate(1250, 'reachable_demand')).toBeNull();
+  const binding = { role: 'researcher', variant: 'd1' } as const;
+  const research = roleSchemas['researcher-d1'].parse(fixture(binding, results));
+  const cost = (estimate: number) =>
+    validateOutput(
+      {
+        ...research,
+        sourcing: [
+          {
+            material: '样片',
+            options: [
+              {
+                description: '公开报价',
+                restrictions: null,
+                evidence_refs: ['E1'],
+                cost: { ...record, estimate },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        ...ctx(binding),
+        evidence: [source],
+      },
+    ).artifact;
+  expect(cost(1250)).not.toBeNull();
+  expect(cost(1823)).toBeNull();
+});
 it('requires a dated trigger within the pinned window, and prevents a page count from becoming a sales forecast', () => {
   const window = newRun('run', defaultConfig(), '2026-01-31T16:00:00Z').trend_window!;
   const input = { ...ctx({ role: 'editor' }), trend_window: window };

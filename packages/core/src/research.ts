@@ -1,56 +1,12 @@
 import { createHash } from 'node:crypto';
-import { positivePlatformCounter, type SourceObservation, type SurfResult } from '@radar/contracts';
+import { type SourceObservation, type SurfResult } from '@radar/contracts';
+import { canonicalSource, excerptKey } from './source-url.js';
+import { snapshotItem, measureCoverage, inTrendWindow } from './evidence.js';
+export { snapshotItem, measureCoverage, inTrendWindow } from './evidence.js';
 import type { ScheduledRun } from './schedule-view.js';
 
 export function contentHash(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-// The snapshot is reconstructed from immutable submissions in their commit order.
-import { intakeAssessment } from './assessment.js';
-export function snapshotItem(item: SourceObservation) {
-  const { source_url, excerpt, locator, language } = item.model_proposal;
-  return {
-    evidence_id: item.program.evidence_id,
-    source_url,
-    excerpt,
-    locator,
-    language,
-    context: item.model_proposal.context ?? null,
-    domain: new URL(source_url).hostname,
-    channel: item.model_proposal.source_channel ?? null,
-    model_proposal: {
-      proposed_type: item.model_proposal.proposed_type,
-      ...(item.model_proposal.buyer_voice && { buyer_voice: item.model_proposal.buyer_voice }),
-      ...(item.model_proposal.transaction_fields && {
-        transaction_fields: item.model_proposal.transaction_fields,
-      }),
-      ...(item.model_proposal.platform_counter && {
-        platform_counter: item.model_proposal.platform_counter,
-      }),
-      proposed_claim: item.model_proposal.proposed_claim ?? null,
-      claimed_published_at: item.model_proposal.claimed_published_at ?? null,
-      claimed_observed_at: item.model_proposal.claimed_observed_at ?? null,
-    },
-    ...(item.model_proposal.proposed_type === 'trend_trigger' && {
-      received_at: item.program.received_at,
-    }),
-    ...(item.model_proposal.proposed_type === 'platform_sales' && {
-      sales_notice: '平台展示、未独立核实' as const,
-    }),
-    published_at: item.program.published_at,
-    observed_at: item.program.observed_at,
-    assessment: intakeAssessment(item.program.evidence_id),
-    verification_status: 'pending' as const,
-  };
-}
-function canonicalSource(raw: string) {
-  const url = new URL(raw);
-  url.hash = '';
-  for (const key of [...url.searchParams.keys()])
-    if (/^utm_(source|medium|campaign|term|content|id)$|^(gclid|fbclid)$/i.test(key))
-      url.searchParams.delete(key);
-  url.search = url.searchParams.toString();
-  return url.href;
 }
 export function researchEvidence(
   runId: string,
@@ -59,9 +15,15 @@ export function researchEvidence(
 ) {
   const unique = new Map<string, SourceObservation>();
   for (const item of observations) {
-    if (item.program.run_id !== runId || item.program.stage_id !== 'surfing') continue;
-    const url = canonicalSource(item.model_proposal.source_url);
-    const key = distinctBy === 'source' ? url : JSON.stringify([url, item.model_proposal.excerpt]);
+    if (
+      item.program.run_id !== runId ||
+      !('stage_id' in item.program) ||
+      item.program.stage_id !== 'surfing'
+    )
+      continue;
+    const { source_url, excerpt } = item.model_proposal;
+    const key =
+      distinctBy === 'source' ? canonicalSource(source_url) : excerptKey(source_url, excerpt);
     if (!unique.has(key)) unique.set(key, item);
   }
   return [...unique.values()];
@@ -85,38 +47,6 @@ export function snapshotMatches(
       })),
     ) === expected
   );
-}
-export function measureCoverage(
-  evidence: SourceObservation[],
-  targets: ScheduledRun['run']['config']['targets'],
-) {
-  const channels = new Set<string>();
-  let buyers = 0;
-  let counterevidence = 0;
-  for (const { model_proposal: proposal } of evidence) {
-    if (proposal.source_channel) channels.add(proposal.source_channel);
-    if (
-      ['explicit_paid_request', 'reported_transaction', 'buyer_budget'].includes(
-        proposal.proposed_type,
-      ) ||
-      (proposal.proposed_type === 'platform_sales' &&
-        positivePlatformCounter(proposal.platform_counter, proposal.excerpt))
-    )
-      buyers++;
-    if (proposal.proposed_type === 'counterevidence') counterevidence++;
-  }
-  const coverage = { sources: evidence.length, channels: channels.size, buyers, counterevidence };
-  const gaps = (Object.keys(coverage) as (keyof typeof coverage)[])
-    .filter((key) => coverage[key] < targets[key])
-    .map((key) => key + ' ' + coverage[key] + '/' + targets[key]);
-  return { coverage, gaps };
-}
-export function inTrendWindow(
-  at: string,
-  window: NonNullable<ScheduledRun['run']['trend_window']>,
-) {
-  const date = new Date(at).toLocaleDateString('sv-SE', { timeZone: window.timezone });
-  return date >= window.start_date && date <= window.end_date;
 }
 export function trendCoverage(current: ScheduledRun, evidence: SourceObservation[]) {
   const window = current.run.trend_window;

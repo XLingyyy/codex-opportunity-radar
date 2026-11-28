@@ -46,6 +46,18 @@ export function validTransactionFields(
     /(?:[¥￥$€£]\s*\d|\d\s*(?:元|分|美元|USD|CNY|RMB))/iu.test(fields.payment)
   );
 }
+export function validBuyerVoice(voice: { quote: string }, proposedType: string, excerpt: string) {
+  return (
+    excerpt.includes(voice.quote) &&
+    [
+      'explicit_paid_request',
+      'buyer_budget',
+      'free_help_request',
+      'pain_signal',
+      'reported_transaction',
+    ].includes(proposedType)
+  );
+}
 const key = { idempotency_key: id };
 export const toolInputs = {
   submit_evidence: proposalSchema.extend(key).refine((p) => {
@@ -53,18 +65,7 @@ export const toolInputs = {
     if ((p.proposed_type === 'platform_sales') !== !!counter) return false;
     if (counter && !validPlatformCounter(counter, p.excerpt)) return false;
     if (p.proposed_type === 'trend_trigger' && p.excerpt.length > 512) return false;
-    if (
-      p.buyer_voice &&
-      (!p.excerpt.includes(p.buyer_voice.quote) ||
-        ![
-          'explicit_paid_request',
-          'buyer_budget',
-          'free_help_request',
-          'pain_signal',
-          'reported_transaction',
-        ].includes(p.proposed_type))
-    )
-      return false;
+    if (p.buyer_voice && !validBuyerVoice(p.buyer_voice, p.proposed_type, p.excerpt)) return false;
     const fields = p.transaction_fields;
     return (
       !fields ||

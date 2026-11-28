@@ -5,6 +5,7 @@ export * from './capabilities.js';
 export * from './api.js';
 export * from './desktop-ipc.js';
 export * from './events.js';
+export * from './relay.js';
 export * from './tools.js';
 export * from './run.js';
 export * from './schedule.js';

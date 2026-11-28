@@ -12,6 +12,7 @@
       "types": "./dist/projection.d.ts",
       "import": "./dist/projection.js"
     },
+    "./prompts/relay-v1.json": "./prompts/relay-v1.json",
     "./rules/*.json": "./rules/*.json"
   },
   "dependencies": {

@@ -1,3 +1,6 @@
+import relayTemplate from '@radar/core/prompts/relay-v1.json' with { type: 'json' };
+import { seedRelaySource, startMockRelay, finishMockRelay, relaySourceRunId } from './relay.js';
+export { relaySourceRunId, relayExampleRunId } from './relay.js';
 import {
   parameterSnapshotSchema,
   externalUrlSchema,
@@ -12,6 +15,9 @@ import {
 } from '@radar/contracts';
 import {
   emptyProjection,
+  RelayIntake,
+  listRelayRequests,
+  type Projection,
   operatingParameters,
   checkParameterVersion,
   recalculationParameters,
@@ -49,6 +55,7 @@ export function createMockApi(intervalMs = 1000): RadarApi {
   let recent = [current];
   const views = new Map([[current.workspace_id, view]]);
   function select(item: WorkspaceInfo) {
+    relay = makeIntake();
     stop();
     listeners.clear();
     current = { ...item, last_opened_at: new Date().toISOString() };
@@ -64,10 +71,14 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     timer = undefined;
   }
   function emit(stream: string, type: EventName, payload: unknown) {
+    return emitTo(view, stream, type, payload);
+  }
+  function emitTo(target: Projection, stream: string, type: EventName, payload: unknown) {
     const event = makeEvent(seq + 1, stream, type, payload, new Date().toISOString());
-    project(view, event);
+    project(target, event);
     seq++;
-    for (const listener of [...(listeners.get(stream) ?? [])]) listener(structuredClone(event));
+    if (target === view)
+      for (const listener of [...(listeners.get(stream) ?? [])]) listener(structuredClone(event));
     return event;
   }
   function tick() {
@@ -133,10 +144,77 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     emit(run.run_id, 'RulesPinned', currentPin);
     return structuredClone(getRun(run.run_id));
   }
+  function makeIntake(example = false) {
+    return new RelayIntake(
+      () => view,
+      (r) => emit(r.request_id, 'RelayRequested', r),
+      (batch) => {
+        const target = view;
+        const run = startMockRelay(target, batch, current.workspace_id, emit, example);
+        const finish = () => finishMockRelay(target, run, (...args) => emitTo(target, ...args));
+        if (example) finish();
+        else setTimeout(finish, intervalMs);
+        return run;
+      },
+      () => relayTemplate,
+    );
+  }
+  let relay = makeIntake();
   seedResearch(emit, getRun('RUN-0409'), 'legacy');
   seedResearch(emit, getRun('RUN-0410'), 'current');
   seedTrendOpportunity(emit, getRun);
+  seedRelaySource(emit, getRun);
+  const seed = makeIntake(true);
+  const example = seed.generate(relaySourceRunId);
+  const preview = seed.preview(
+    example.request_id,
+    JSON.stringify({
+      format_version: 1,
+      request_id: example.request_id,
+      answers: example.questions.map((q, i) =>
+        i
+          ? {
+              question_id: q.question_id,
+              status: 'not_found',
+              reason: '合成案例没有第二处可见记录',
+            }
+          : {
+              question_id: q.question_id,
+              status: 'found',
+              observations: [
+                {
+                  source_url: 'https://example.org/organizer',
+                  excerpt: '83 人付款',
+                  locator: '商品标题下方',
+                  proposed_type: 'platform_sales',
+                  platform_counter: { kind: 'payers', display: '83 人付款' },
+                  source_channel: 'marketplace',
+                  observed_at: '2026-11-28T08:15:00Z',
+                  published_at: null,
+                },
+              ],
+            },
+      ),
+    }),
+  );
+  if (!preview.ok) throw new Error('Invalid relay fixture');
+  const child = seed.confirm(example.request_id, preview.preview_id, [
+    preview.observations[0]!.row_id,
+  ]);
+  relay.generate(child.run_id);
   return {
+    async generateRelayRequest(id) {
+      return relay.generate(id);
+    },
+    async listRelayRequests(scope) {
+      return structuredClone(listRelayRequests(view, scope));
+    },
+    async previewRelayImport(id, json) {
+      return relay.preview(id, json);
+    },
+    async confirmRelayImport(id, previewId, selected) {
+      return relay.confirm(id, previewId, selected);
+    },
     async getOperatingParameters(id, version) {
       return structuredClone(operatingParameters(view, id, version));
     },

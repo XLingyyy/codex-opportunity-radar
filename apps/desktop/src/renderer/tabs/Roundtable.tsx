@@ -69,6 +69,15 @@ export function RoundtableTab({ run }: { run: Run }) {
                         </td>
                         <td>
                           <Chip tone={s.tone}>{s.label}</Chip>
+                          {c.relay_evidence_ids && c.relay_evidence_ids.length > 0 && (
+                            <Chip
+                              tone="amber"
+                              dashed
+                              title="引用了外部代理转交的证据，程序未核实，最多支撑 E2"
+                            >
+                              含转交证据
+                            </Chip>
+                          )}
                         </td>
                         <td className="mono">{refs(c.proposed.support)}</td>
                         <td className="mono">{refs(c.proposed.opposition)}</td>

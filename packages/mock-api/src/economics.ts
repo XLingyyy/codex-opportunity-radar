@@ -26,6 +26,8 @@ export function settle(
   generation: number,
   rulesVersion: string,
   version?: string | null,
+  snapshotId = 'demo-snapshot',
+  evidenceIds = run.evidence.map((row) => row.evidence_id),
 ) {
   const attempt_id = crypto.randomUUID();
   const variant = artifact.role === 'researcher' ? artifact.variant : undefined;
@@ -45,10 +47,10 @@ export function settle(
     turn_id: crypto.randomUUID(),
     round: 1,
     tick: generation,
-    evidence_snapshot_id: 'demo-snapshot',
+    evidence_snapshot_id: snapshotId,
     input_artifacts: [],
     gaps: [],
-    evidence_ids: run.evidence.map((row) => row.evidence_id),
+    evidence_ids: evidenceIds,
     profile: run.config.profiles[artifact.role],
     prompt_version: 'synthetic',
     schema_version: 'synthetic',

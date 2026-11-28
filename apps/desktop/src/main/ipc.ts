@@ -3,6 +3,10 @@ import { z } from 'zod';
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
 import {
   DesktopChannel as C,
+  relayScopeSchema,
+  relaySelectionSchema,
+  relayRequestViewSchema,
+  relayPreviewSchema,
   parameterSnapshotSchema,
   economicsHistoryEntrySchema,
   capabilitySchema,
@@ -77,6 +81,24 @@ export function registerIpc(
   const none = z.tuple([]),
     run = z.tuple([id]),
     space = workspaceInfoSchema.nullable();
+  handle(C.generateRelayRequest, run, relayRequestViewSchema, (_, id) =>
+    api.generateRelayRequest(id),
+  );
+  handle(
+    C.listRelayRequests,
+    z.tuple([relayScopeSchema]),
+    z.array(relayRequestViewSchema),
+    (_, scope) => api.listRelayRequests(scope),
+  );
+  handle(C.previewRelayImport, z.tuple([uuid, z.string()]), relayPreviewSchema, (_, id, json) =>
+    api.previewRelayImport(id, json),
+  );
+  handle(
+    C.confirmRelayImport,
+    z.tuple([uuid, uuid, relaySelectionSchema]),
+    runSchema,
+    (_, id, preview, selected) => api.confirmRelayImport(id, preview, selected),
+  );
   handle(
     C.getOperatingParameters,
     z.union([z.tuple([uuid]), z.tuple([uuid, uuid.nullable().optional()])]),

@@ -11,8 +11,9 @@ import {
 import { resolve, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createMockApi, defaultConfig, fixtureEvents } from '@radar/mock-api';
-import { eventPayloads } from '@radar/contracts';
-import { WorkspaceWriter } from '@radar/core';
+import { createHash } from 'node:crypto';
+import { eventPayloads, newRun } from '@radar/contracts';
+import { WorkspaceWriter, loadRules, pinRulesForGeneration } from '@radar/core';
 import { BackendError, capabilityGates } from '@radar/codex-backend';
 import { binding } from '../../../packages/gateway/test/support.js';
 import { DesktopHost } from '../src/main/host.js';
@@ -233,6 +234,107 @@ it('creates a variant and its deep dive atomically through the gated desktop API
   expect(
     (await host.getOpportunity(parentOpportunity.opportunity_id))?.opportunity.latest_run_id,
   ).toBe(parent.run_id);
+});
+it('gates relay confirmation, binds a detached preview to its session and starts exactly one child', async () => {
+  const writer = WorkspaceWriter.open(path!);
+  const item = (await createMockApi().listOpportunities())[0]!;
+  const seed = newRun('relay-parent', defaultConfig(), item.updated_at);
+  const legacy = loadRules(undefined, 'legacy').rules;
+  legacy.rules_version = 'retained-workspace';
+  legacy.max_ai_evidence_level = 'E1';
+  const inherited = pinRulesForGeneration(legacy, 'current');
+  seed.state = 'awaiting-decision';
+  seed.gaps = [{ worker_id: 'surfer-1', description: '缺少公开买家原话', next_action: '查看平台' }];
+  for (const [stream, event_type, payload] of [
+    [item.opportunity_id, 'OpportunityRegistered', item],
+    [seed.run_id, 'RunCreated', seed],
+    [seed.run_id, 'RulesPinned', pinRulesForGeneration(legacy, 'legacy')],
+    [
+      seed.run_id,
+      'EvidenceSnapshotFrozen',
+      {
+        evidence_snapshot_id: 'snapshot',
+        evidence_ids: [],
+        absent_workers: [],
+        content_hash: createHash('sha256').update('[]').digest('hex'),
+      },
+    ],
+  ] as const)
+    writer.append({
+      stream_id: stream,
+      event_type,
+      payload: eventPayloads[event_type].parse(payload),
+      idempotency_key: event_type,
+    });
+  writer.close();
+  await host.openWorkspace(dialog);
+  const req = await host.generateRelayRequest(seed.run_id);
+  const input = JSON.stringify({
+    format_version: 1,
+    request_id: req.request_id,
+    answers: [
+      {
+        question_id: 'Q1',
+        status: 'found',
+        observations: [
+          {
+            source_url: 'https://shop.example/buyer',
+            excerpt: '我愿意付费。',
+            buyer_voice: { kind: 'other', quote: '我愿意付费。' },
+            locator: '公开问答',
+            observed_at: item.updated_at,
+            published_at: null,
+            proposed_type: 'explicit_paid_request',
+          },
+        ],
+      },
+    ],
+  });
+  const preview = async () => {
+    const p = await host.previewRelayImport(req.request_id, input);
+    if (!p.ok) throw new Error(JSON.stringify(p.errors));
+    return p;
+  };
+  const before = await preview();
+  const rows = before.observations.map((r) => r.row_id);
+  await expect(host.confirmRelayImport(req.request_id, before.preview_id, rows)).rejects.toThrow(
+    '完成检查',
+  );
+  await host.openWorkspace(dialog);
+  expect(await host.listRelayRequests({ run_id: seed.run_id })).toEqual([req]);
+  report.checks.forEach((c) => {
+    c.result = 'pass';
+  });
+  report.enabled = capabilityGates(report.checks);
+  await expect(host.confirmRelayImport(req.request_id, before.preview_id, rows)).rejects.toThrow(
+    '预览',
+  );
+  expect(start).not.toHaveBeenCalled();
+  expect((await host.getOpportunity(item.opportunity_id))!.runs).toHaveLength(1);
+  const current = await preview();
+  const [first, second] = await Promise.allSettled(
+    [1, 2].map(() => host.confirmRelayImport(req.request_id, current.preview_id, rows)),
+  );
+  expect(first?.status).toBe('fulfilled');
+  expect(second?.status).toBe('rejected');
+  const [child] = (await host.getOpportunity(item.opportunity_id))!.runs;
+  expect(child).toMatchObject({
+    state: 'roundtable',
+    relay: { request_id: req.request_id, source_run_id: seed.run_id },
+  });
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(start).toHaveBeenCalledWith(
+    expect.objectContaining({
+      rules_version: inherited.rules_version,
+      rules: expect.objectContaining({
+        max_ai_evidence_level: 'E1',
+        hourly_return_scoring: 'deferred',
+      }),
+    }),
+  );
+  expect(external).not.toHaveBeenCalled();
+  expect(JSON.stringify(log.mock.calls)).not.toContain('我愿意付费');
+  expect((await host.getRun(seed.run_id))!.evidence).toEqual([]);
 });
 it('validates pending redacted material, records decisions and only logs IDs and event types', async () => {
   const writer = WorkspaceWriter.open(path!);

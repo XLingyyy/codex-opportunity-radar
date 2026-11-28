@@ -87,7 +87,13 @@ export function callTool(
     if (
       !obs ||
       obs.program.workspace_id !== binding.workspace_id ||
-      obs.program.run_id !== binding.run_id
+      (obs.program.run_id !== binding.run_id &&
+        !(
+          run.relay &&
+          binding.role !== 'surfer' &&
+          view.frozenInputs.get(run.run_id)?.evidence_ids.includes(id) &&
+          view.evidenceScopes.get(binding.attempt_id)?.has(id)
+        ))
     )
       throw new Error('Unknown evidence reference');
     return obs;
@@ -110,6 +116,7 @@ export function callTool(
       binding.role === 'surfer' ||
       (binding.role === 'researcher' &&
         binding.variant === 'd1' &&
+        'attempt_id' in obs.program &&
         obs.program.attempt_id === binding.attempt_id) ||
       view.evidenceScopes.get(binding.attempt_id)?.has(ref)
     );

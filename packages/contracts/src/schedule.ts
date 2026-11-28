@@ -22,6 +22,7 @@ import {
   roleArtifactSchema,
 } from './roles/index.js';
 import { rulesSchema } from './roles/rules.js';
+import { relayImportSchema } from './relay.js';
 const pinned = z.strictObject({ rules_version: id, rules: rulesSchema });
 const tick = count;
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -73,6 +74,7 @@ export const scheduleEvents = {
       .max(5),
   }),
   RunScheduled: z.strictObject({
+    relay_import: relayImportSchema.optional(),
     initial_rules: pinned.optional(),
     new_opportunity: opportunitySchema.optional(),
     workspace_id: id,

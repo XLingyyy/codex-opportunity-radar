@@ -10,6 +10,7 @@ import {
   type AttemptOutcome,
   type MarketPreference,
   type RecordedDecision,
+  type RelayRequestView,
   type Envelope,
   type StageState,
   type ManualMaterial,
@@ -39,10 +40,17 @@ import { operatingParameters } from './workbench.js';
 import { computeMetrics } from './metrics.js';
 export { economicsInputGuide } from './economics-inputs.js';
 export { computeMetrics, economicsAvailability } from './metrics.js';
-import { intakeAssessment } from './assessment.js';
+import { evidenceReceipt, evidenceListRow } from './evidence.js';
+import { applyRelayImport } from './relay-run.js';
+export { RelayIntake } from './relay-import.js';
+export { listRelayRequests, RelayError } from './relay-request.js';
+export { prepareRelayRun } from './relay-run.js';
+export { snapshotItem } from './evidence.js';
+export { supportsPaymentLevel } from './assessment.js';
 export function emptyProjection() {
   return {
     scheduledWorkspaceId: null as string | null,
+    relayRequests: new Map<string, RelayRequestView>(),
     parameters: new Map<string, Map<string, ParameterSnapshot>>(),
     currentParameterVersion: new Map<string, string>(),
     recalculationReads: new Set<string>(),
@@ -53,7 +61,7 @@ export function emptyProjection() {
     reviewModes: new Map<string, 'independent' | 'ordinary'>(),
     evidence: new Map<string, SourceObservation>(),
     evidenceScopes: new Map<string, ReadonlySet<string>>(),
-    frozenInputs: new Map<string, { evidence_snapshot_id: string; evidence_ids: string[] }>(),
+    frozenInputs: new Map<string, ReturnType<typeof eventPayloads.EvidenceSnapshotFrozen.parse>>(),
     leases: new Map<string, Binding>(),
     attemptBindings: new Map<string, Binding>(),
     validationFailures: new Map<string, string>(),
@@ -77,24 +85,13 @@ export function mustGet<T>(map: Map<string, T>, id: string): T {
   if (!result) throw new Error('Missing reference: ' + id);
   return result;
 }
-export function observation(event: Envelope): SourceObservation {
+export function observation(event: Envelope) {
   const { model_proposal, binding, received_at } = addressedProposal.parse(event.payload);
   return {
     model_proposal,
     program: {
       ...binding,
-      received_at,
-      evidence_id: event.event_id,
-      submission_id: event.event_id,
-      committed_at: event.recorded_at,
-      commit_seq: event.seq,
-      observed_at: null,
-      published_at: null,
-      capture_id: null,
-      captured_content: null,
-      confirmed_source_url: null,
-      content_hash: null,
-      redaction_status: 'unknown',
+      ...evidenceReceipt(event, event.event_id, received_at),
     },
   };
 }
@@ -189,6 +186,25 @@ export function project(view: Projection, event: Envelope): Projection {
     throw new Error('Unsupported event/version: ' + event.event_type);
   const run = () => mustGet(view.runs, event.stream_id);
   switch (event.event_type) {
+    case 'RelayRequested': {
+      const request = eventPayloads.RelayRequested.parse(event.payload);
+      if (
+        event.stream_id !== request.request_id ||
+        view.relayRequests.has(request.request_id) ||
+        view.runs.get(request.run_id)?.config.opportunity_id !== request.opportunity_id ||
+        view.frozenInputs.get(request.run_id)?.evidence_snapshot_id !==
+          request.source_snapshot_id ||
+        view.frozenInputs.get(request.run_id)?.content_hash !== request.source_content_hash
+      )
+        throw new Error('Invalid relay request identity');
+      view.relayRequests.set(request.request_id, {
+        ...request,
+        created_at: event.recorded_at,
+        status: 'pending',
+        new_run_id: null,
+      });
+      break;
+    }
     case 'OperatingParametersSaved': {
       mustGet(view.opportunities, event.stream_id);
       const set = eventPayloads.OperatingParametersSaved.parse(event.payload);
@@ -218,6 +234,8 @@ export function project(view: Projection, event: Envelope): Projection {
       if (plan) view.scheduledWorkspaceId ??= plan.workspace_id;
       if (item.run_id !== event.stream_id || view.runs.has(item.run_id))
         throw new Error('Invalid run identity');
+      if (plan?.relay_import)
+        applyRelayImport(view, item, plan.workspace_id, plan.relay_import, event);
       if (plan?.new_opportunity) {
         if (item.config.opportunity_id !== plan.new_opportunity.opportunity_id)
           throw new Error('Scheduled opportunity mismatch');
@@ -304,10 +322,7 @@ export function project(view: Projection, event: Envelope): Projection {
         id: snap.evidence_snapshot_id,
         at: event.recorded_at,
       };
-      view.frozenInputs.set(
-        event.stream_id,
-        eventPayloads.EvidenceSnapshotFrozen.parse(event.payload),
-      );
+      view.frozenInputs.set(event.stream_id, snap);
       break;
     }
     case 'AttemptStarted':
@@ -484,21 +499,7 @@ export function project(view: Projection, event: Envelope): Projection {
       const item = run();
       if (obs.program.run_id !== item.run_id) throw new Error('Evidence stream mismatch');
       view.evidence.set(obs.program.evidence_id, obs);
-      item.evidence.push({
-        proposed_type: obs.model_proposal.proposed_type,
-        ...(obs.model_proposal.proposed_type === 'trend_trigger' && {
-          received_at: obs.program.received_at,
-          published_at_claimed: obs.model_proposal.claimed_published_at,
-        }),
-        ...(obs.model_proposal.platform_counter && {
-          platform_counter: obs.model_proposal.platform_counter,
-          sales_notice: '平台展示、未独立核实' as const,
-        }),
-        evidence_id: event.event_id,
-        title: obs.model_proposal.excerpt.slice(0, 512),
-        domain: new URL(obs.model_proposal.source_url).hostname,
-        assessment: intakeAssessment(event.event_id),
-      });
+      item.evidence.push(evidenceListRow(obs));
       item.workers
         .find((worker) => worker.worker_id === obs.program.worker_id)
         ?.evidence_ids.push(event.event_id);
@@ -506,6 +507,10 @@ export function project(view: Projection, event: Envelope): Projection {
     }
     case 'GapReported': {
       const { binding, submission } = eventPayloads.GapReported.parse(event.payload);
+      if (submission.evidence_refs.length) {
+        const r = mustGet(view.results, event.stream_id);
+        (r.gapRefs ??= new Map()).set(run().gaps.length, submission.evidence_refs);
+      }
       run().gaps.push({
         description: submission.message,
         worker_id: binding.worker_id,

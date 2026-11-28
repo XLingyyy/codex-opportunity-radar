@@ -1,5 +1,6 @@
 import { parameterSetSchema } from './operating-parameters.js';
 import { scheduleEvents } from './schedule.js';
+import { relayRequestSchema } from './relay.js';
 import { z } from 'zod';
 import {
   bindingSchema,
@@ -46,6 +47,7 @@ export const gapSubmission = z.strictObject({
 export const finishSubmission = z.strictObject({ reason: note, evidence_refs: refs });
 export const eventPayloads = {
   ...scheduleEvents,
+  RelayRequested: relayRequestSchema,
   OperatingParametersSaved: parameterSetSchema,
   MarketPreferenceSet: z.strictObject({ preference: marketPreferenceSchema.nullable() }),
   OpportunityRegistered: opportunitySchema,

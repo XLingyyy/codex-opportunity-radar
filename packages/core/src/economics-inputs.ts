@@ -2,6 +2,7 @@ import {
   formulas,
   type EditorCard,
   type FormulaId,
+  type NumberRecord,
   type LaunchEconomicsD2,
   type Rules,
   type OperatingParameter,
@@ -54,6 +55,23 @@ export function quotedPrice(evidence: { evidence_id: string; excerpt: string }, 
     };
     if (evidenceNumber(candidate, evidence.excerpt)) return candidate;
   }
+}
+
+export function supportedRelayPrice(
+  record: NumberRecord,
+  sources: { evidence_id: string; excerpt: string }[],
+) {
+  return (
+    record.kind === 'observed' &&
+    /^(?:(?:人民币|CNY|RMB)\s*)?(?:分|fen)(?:$|\s*[/／]\s*[^/／\s]+$|_per_[a-z_]+$)/iu.test(
+      record.unit.trim(),
+    ) &&
+    [record.estimate, ...(record.interval ?? [])].every(
+      (value) =>
+        value === null ||
+        (Number.isSafeInteger(value) && value >= 0 && sources.some((e) => quotedPrice(e, value))),
+    )
+  );
 }
 
 // Bind pins to their named input as well as their value. Only the wire unit of

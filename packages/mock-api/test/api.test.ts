@@ -2,9 +2,84 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createMockApi, defaultConfig, playbackRunId, workbenchRunId } from '@radar/mock-api';
 import type { Envelope } from '@radar/contracts';
 
-import { parameterSetSchema } from '@radar/contracts';
+import {
+  relayRequestViewSchema,
+  relayPreviewSchema,
+  runSchema,
+  parameterSetSchema,
+} from '@radar/contracts';
 import trial from '../../../fixtures/d2-operating-parameters.json' with { type: 'json' };
 
+it('exposes pending and completed relay requests and confirms only a current workspace preview', async () => {
+  vi.useFakeTimers();
+  const api = createMockApi(30);
+  const source = (await api.getRun('RUN-T09'))!;
+  const requests = await api.listRelayRequests({ opportunity_id: source.config.opportunity_id! });
+  expect(requests.map((r) => relayRequestViewSchema.parse(r).status)).toEqual([
+    'pending',
+    'completed',
+  ]);
+  const [pending, completed] = requests;
+  const example = (await api.getRun(completed!.new_run_id!))!;
+  expect(runSchema.parse(example).research?.card).toMatchObject({
+    evidence_level: { level: 'E2' },
+    deferred_dimensions: ['hourly_return'],
+  });
+  const evidence = example.evidence.find((e) => e.external_relay)!;
+  expect(example.research?.claims[0]?.relay_evidence_ids).toEqual([evidence.evidence_id]);
+  expect(example.research?.card?.relay_evidence_ids).toContain(evidence.evidence_id);
+  const request = await api.generateRelayRequest(example.run_id);
+  expect(request).toEqual(pending);
+  const body = JSON.stringify({
+    format_version: 1,
+    request_id: request.request_id,
+    answers: request.questions.map((q, i) =>
+      i
+        ? { question_id: q.question_id, status: 'blocked', reason: '验证码' }
+        : {
+            question_id: q.question_id,
+            status: 'found',
+            observations: [
+              {
+                source_url: 'https://shop.example/card',
+                excerpt: '标价 18 元',
+                locator: '标题',
+                observed_at: '2026-11-28T13:00:00Z',
+                published_at: null,
+                proposed_type: 'seller_offer',
+                price: { kind: 'offer', display: '18 元' },
+              },
+            ],
+          },
+    ),
+  });
+  const peek = async () => {
+    const p = relayPreviewSchema.parse(await api.previewRelayImport(request.request_id, body));
+    if (!p.ok) throw new Error(JSON.stringify(p.errors));
+    return p;
+  };
+  const stale = await peek();
+  const current = await peek();
+  const row = current.observations[0]!.row_id;
+  await expect(api.confirmRelayImport(request.request_id, stale.preview_id, [row])).rejects.toThrow(
+    '预览',
+  );
+  const newRun = await api.confirmRelayImport(request.request_id, current.preview_id, [row]);
+  expect(newRun).toMatchObject({
+    state: 'roundtable',
+    stages: { surfing: 'skipped' },
+    relay: { source_run_id: example.run_id },
+  });
+  await expect(
+    api.confirmRelayImport(request.request_id, current.preview_id, [row]),
+  ).rejects.toThrow('已完成');
+  await api.createWorkspace();
+  await vi.advanceTimersByTimeAsync(31);
+  expect(await api.getRun(newRun.run_id)).toBeNull();
+  await api.openWorkspace({ kind: 'recent', workspace_id: 'synthetic' });
+  expect((await api.getRun(newRun.run_id))?.state).toBe('awaiting-decision');
+  expect(await api.getRun(example.run_id)).toEqual(example);
+});
 it('offers the ready mock opportunity a full economics editing and recalculation cycle', async () => {
   const api = createMockApi();
   const ready = (await api.listOpportunities()).find((o) => o.status === '待决策')!;
@@ -68,7 +143,7 @@ afterEach(() => vi.useRealTimers());
 it('serves detached opportunity, run, capability, research and task views for UI 01–07', async () => {
   const api = createMockApi();
   const list = await api.listOpportunities();
-  expect(list).toHaveLength(6);
+  expect(list).toHaveLength(7);
   const detail = await api.getOpportunity(list[0]!.opportunity_id);
   expect(detail?.runs[0]?.research?.review?.revealed).toBe(true);
   expect(detail?.opportunity.short_code).toBe('OR-7F3A');

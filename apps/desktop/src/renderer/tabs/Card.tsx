@@ -142,6 +142,12 @@ export function CardTab({
           </Chip>
         </div>
       </section>
+      {card.relay_evidence_ids && card.relay_evidence_ids.length > 0 && (
+        <p className="secondary">
+          本卡引用了 {card.relay_evidence_ids.length}{' '}
+          条外部代理转交的证据。它们由浏览器插件带回、经你确认导入，程序无法核实，最多支撑 E2。
+        </p>
+      )}
       {card.compliance_veto && <VetoNotice veto={card.compliance_veto} />}
       <section>
         <h3>一句话</h3>
