@@ -114,11 +114,10 @@ export const evidenceType = z.enum([
   'counterevidence',
   'unknown',
 ]);
+export const channel = z.enum(['forum', 'marketplace', 'official', 'community', 'publication']);
 export const proposalSchema = z.strictObject({
   source_url: z.string().max(2048),
-  source_channel: z
-    .enum(['forum', 'marketplace', 'official', 'community', 'publication'])
-    .optional(),
+  source_channel: channel.optional(),
   source_record_id: id.optional(),
   excerpt: note,
   locator: label,

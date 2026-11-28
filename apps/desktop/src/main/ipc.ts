@@ -12,12 +12,15 @@ import {
   id,
   materialSchema,
   marketPreferenceSchema,
-  recordedDecisionSchema,
+  decisionReceiptSchema,
+  materialReceiptSchema,
+  recalculationReceiptSchema,
+  opportunityDetailSchema,
   openWorkspaceSchema,
   opportunitySchema,
   runConfigSchema,
   runSchema,
-  taskSchema,
+  manualTaskViewSchema,
   uuid,
   workspaceInfoSchema,
   type RadarApi,
@@ -89,7 +92,7 @@ export function registerIpc(
   handle(
     C.recalculateEconomics,
     z.tuple([id, uuid.nullable()]),
-    z.strictObject({ attempt_id: id }),
+    recalculationReceiptSchema,
     (_, id, version) => api.recalculateEconomics(id, version),
   );
   handle(C.getEconomicsHistory, run, z.array(economicsHistoryEntrySchema), (_, id) =>
@@ -113,17 +116,8 @@ export function registerIpc(
   handle(C.runCapabilityCheck, none, capabilitySchema, () => api.runCapabilityCheck());
   handle(C.openExternal, z.tuple([externalUrlSchema]), z.void(), (_, url) => api.openExternal(url));
   handle(C.listOpportunities, none, z.array(opportunitySchema), () => api.listOpportunities());
-  handle(
-    C.getOpportunity,
-    z.tuple([uuid]),
-    z
-      .strictObject({
-        opportunity: opportunitySchema,
-        runs: z.array(runSchema),
-        decisions: z.array(recordedDecisionSchema),
-      })
-      .nullable(),
-    (_, id) => api.getOpportunity(id),
+  handle(C.getOpportunity, z.tuple([uuid]), opportunityDetailSchema.nullable(), (_, id) =>
+    api.getOpportunity(id),
   );
   handle(C.getRun, run, runSchema.nullable(), (_, id) => api.getRun(id));
   handle(
@@ -138,25 +132,14 @@ export function registerIpc(
   handle(
     C.listManualTasks,
     z.union([none, z.tuple([id.optional()])]),
-    z.array(
-      taskSchema.extend({
-        material: materialSchema.nullable(),
-        confirmation: z.literal('human_confirmed').nullable(),
-      }),
-    ),
+    z.array(manualTaskViewSchema),
     (_, id?: string) => api.listManualTasks(id),
   );
-  handle(
-    C.submitMaterial,
-    z.tuple([materialSchema]),
-    z.strictObject({ material_id: uuid, confirmation: z.literal('human_confirmed') }),
-    (_, material) => api.submitMaterial(material),
+  handle(C.submitMaterial, z.tuple([materialSchema]), materialReceiptSchema, (_, material) =>
+    api.submitMaterial(material),
   );
-  handle(
-    C.recordDecision,
-    z.tuple([decisionSchema]),
-    z.strictObject({ event_id: uuid }),
-    (_, decision) => api.recordDecision(decision),
+  handle(C.recordDecision, z.tuple([decisionSchema]), decisionReceiptSchema, (_, decision) =>
+    api.recordDecision(decision),
   );
   handle(C.subscribeRun, z.tuple([id, uuid]), uuid, (event, runId, nonce) => {
     const sender = event.sender,

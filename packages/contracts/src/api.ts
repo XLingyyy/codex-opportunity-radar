@@ -276,10 +276,17 @@ export type Opportunity = z.infer<typeof opportunitySchema>;
 export type Run = z.infer<typeof runSchema>;
 export type ManualTask = z.infer<typeof taskSchema>;
 export type ManualMaterial = z.infer<typeof materialSchema>;
-export type ManualTaskView = ManualTask & {
-  material: ManualMaterial | null;
-  confirmation: 'human_confirmed' | null;
-};
+export const manualTaskViewSchema = taskSchema.extend({
+  material: materialSchema.nullable(),
+  confirmation: z.literal('human_confirmed').nullable(),
+});
+export type ManualTaskView = z.infer<typeof manualTaskViewSchema>;
+export const materialReceiptSchema = z.strictObject({
+  material_id: uuid,
+  confirmation: z.literal('human_confirmed'),
+});
+export const decisionReceiptSchema = z.strictObject({ event_id: uuid });
+export const recalculationReceiptSchema = z.strictObject({ attempt_id: id });
 export type Decision = z.infer<typeof decisionSchema>;
 export const recordedDecisionSchema = decisionSchema.extend({
   event_id: uuid,
@@ -287,11 +294,12 @@ export const recordedDecisionSchema = decisionSchema.extend({
 });
 export type RecordedDecision = z.infer<typeof recordedDecisionSchema>;
 export type CapabilityReport = z.infer<typeof capabilitySchema>;
-export interface OpportunityDetail {
-  opportunity: Opportunity;
-  runs: Run[];
-  decisions: RecordedDecision[];
-}
+export const opportunityDetailSchema = z.strictObject({
+  opportunity: opportunitySchema,
+  runs: z.array(runSchema),
+  decisions: z.array(recordedDecisionSchema),
+});
+export type OpportunityDetail = z.infer<typeof opportunityDetailSchema>;
 export const workspaceInfoSchema = z.strictObject({
   workspace_id: id,
   name: label,
@@ -314,7 +322,10 @@ export interface RadarApi {
     opportunityId: string,
     snapshot: ParameterSnapshot,
   ): Promise<ParameterSnapshot>;
-  recalculateEconomics(runId: string, version: string | null): Promise<{ attempt_id: string }>;
+  recalculateEconomics(
+    runId: string,
+    version: string | null,
+  ): Promise<z.infer<typeof recalculationReceiptSchema>>;
   getEconomicsHistory(runId: string): Promise<EconomicsHistoryEntry[]>;
   getWorkspace(): Promise<WorkspaceInfo | null>;
   getMarketPreference(): Promise<MarketPreference | null>;
@@ -334,11 +345,9 @@ export interface RadarApi {
   cancelRun(id: string): Promise<Run>;
   subscribeRun(id: string, listener: (event: Envelope) => void): () => void;
   listManualTasks(runId?: string): Promise<ManualTaskView[]>;
-  submitMaterial(
-    material: ManualMaterial,
-  ): Promise<{ material_id: string; confirmation: 'human_confirmed' }>;
+  submitMaterial(material: ManualMaterial): Promise<z.infer<typeof materialReceiptSchema>>;
   getCapabilityReport(): Promise<CapabilityReport>;
-  recordDecision(input: Decision): Promise<{ event_id: string }>;
+  recordDecision(input: Decision): Promise<z.infer<typeof decisionReceiptSchema>>;
 }
 
 export interface CapabilityProbe {

@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   eventSchema,
+  currentEventVersion,
   manifestSchema,
   type Envelope,
   type WorkspaceManifest,
@@ -171,7 +172,7 @@ export class JsonlEventStore implements EventStore {
       ...input,
       event_id: randomUUID(),
       seq: this.events.length + 1,
-      event_version: input.event_type === 'AttemptSettled' ? 2 : 1,
+      event_version: currentEventVersion(input.event_type),
       recorded_at: new Date().toISOString(),
       causation_id: input.causation_id ?? null,
     });

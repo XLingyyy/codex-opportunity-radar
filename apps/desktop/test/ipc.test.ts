@@ -39,6 +39,13 @@ function setup() {
     invoke: (name: string, ...args: unknown[]) => handlers.get('radar:' + name)!(event, ...args),
   };
 }
+it('registers a request handler for every public API method and only the private unsubscribe command', () => {
+  const { handlers, api } = setup();
+  expect([...handlers.keys()].sort()).toEqual(
+    [...Object.keys(api), 'unsubscribeRun'].map((name) => 'radar:' + name).sort(),
+  );
+});
+
 it('rejects untrusted frames and strips paths, stacks, unexpected results and invalid arguments', async () => {
   const { invoke, event, handlers, api } = setup();
   for (const url of [
