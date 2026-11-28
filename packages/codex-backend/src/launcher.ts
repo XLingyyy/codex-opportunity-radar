@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -181,7 +181,6 @@ export class CodexWorkerLauncher implements WorkerLauncher {
       const receipt = owner.receipt;
       if (
         !receipt ||
-        alive(owner.pid!) ||
         resolve(dirname(receipt)) !== resolve(this.options.workspace, 'owners') ||
         !/^[0-9a-f-]{36}\.exit$/i.test(basename(receipt))
       )
@@ -194,9 +193,14 @@ export class CodexWorkerLauncher implements WorkerLauncher {
         this.checking.add(receipt);
         void jobIsEmpty(this.options.workspace, receipt)
           .then((empty) => {
-            if (empty) this.save(b, { ...owner, stopped: true });
+            // The attempt may now have a different owner. Publish only this job's proof.
+            if (empty)
+              writeFileSync(receipt, String(owner.pid), { flag: 'wx', flush: true, mode: 0o600 });
           })
-          .catch((e) => this.options.onError?.(b, e))
+          .catch((e: NodeJS.ErrnoException) => {
+            // Another monitor or recovering launcher can publish the same receipt first.
+            if (e.code !== 'EEXIST') this.options.onError?.(b, e);
+          })
           .finally(() => this.checking.delete(receipt));
       }
       return false;
