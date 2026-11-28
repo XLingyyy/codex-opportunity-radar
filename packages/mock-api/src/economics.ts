@@ -11,7 +11,7 @@ import {
   type Run,
   type LaunchEconomicsD2,
 } from '@radar/contracts';
-import { computeMetrics, economicsInputGuide } from '@radar/core/projection';
+import { economicsAvailability, economicsInputGuide } from '@radar/core/projection';
 
 type Emit = (stream: string, type: EventName, payload: unknown) => { event_id: string };
 const legacyRules = rulesSchema.parse(rulesData);
@@ -84,9 +84,7 @@ export function simulateEconomics(
     notes: [],
     missing_user_inputs: [],
   };
-  const metrics = computeMetrics(output, !!snapshot.params.length);
-  output.missing_user_inputs = [...new Set(metrics.flatMap((m) => m.missing_inputs))];
-  if (!output.missing_user_inputs.length) output.status = 'completed';
+  Object.assign(output, economicsAvailability(output, !!snapshot.params.length));
   const { attempt_id } = settle(
     emit,
     run,

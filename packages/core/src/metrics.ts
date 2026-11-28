@@ -126,3 +126,12 @@ export function computeMetrics(d2: LaunchEconomicsD2, chain = false) {
     computed.set(id, computeFormula(id, d2.inputs, chain ? computed : undefined));
   return [...computed.values()];
 }
+
+export function economicsAvailability(output: LaunchEconomicsD2, chain: boolean) {
+  const metrics = computeMetrics(output, chain);
+  const missing = [...new Set(metrics.flatMap((m) => m.missing_inputs))];
+  return {
+    missing_user_inputs: missing,
+    status: missing.length ? ('insufficient_inputs' as const) : ('completed' as const),
+  };
+}

@@ -37,7 +37,7 @@ export {
 import { operatingParameters } from './workbench.js';
 import { computeMetrics } from './metrics.js';
 export { economicsInputGuide } from './economics-inputs.js';
-export { computeMetrics } from './metrics.js';
+export { computeMetrics, economicsAvailability } from './metrics.js';
 import { intakeAssessment } from './assessment.js';
 export function emptyProjection() {
   return {
