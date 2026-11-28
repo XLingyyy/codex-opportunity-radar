@@ -149,6 +149,29 @@ export function RelayTab({
   );
 }
 
+/**
+ * The main process denies every renderer permission check, so the async
+ * Clipboard API is rejected ("Write permission denied"). A synchronous copy
+ * command inside the click handler is allowed without granting a permission.
+ */
+export function copyText(text: string): boolean {
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.focus();
+  area.select();
+  try {
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+  }
+}
+
 function RequestCard({
   api,
   request,
@@ -164,11 +187,10 @@ function RequestCard({
   const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   const done = request.status === 'completed';
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(request.prompt);
+  function copy() {
+    if (copyText(request.prompt)) {
       setCopied('ok');
-    } catch {
+    } else {
       setCopied('failed');
       setShowPrompt(true);
     }

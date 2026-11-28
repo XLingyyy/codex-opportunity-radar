@@ -291,6 +291,36 @@ describe('renderer with the synthetic mock API', () => {
     expect(screen.getByText(/补证运行 · 来自/)).toBeTruthy();
   });
 
+  it('copies the relay prompt with a copy command and falls back to showing it', async () => {
+    const copied: string[] = [];
+    let allow = true;
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: (command: string) => {
+        const area = document.activeElement as HTMLTextAreaElement | null;
+        if (command === 'copy' && allow) copied.push(area?.value ?? '');
+        return allow;
+      },
+    });
+    try {
+      window.location.hash = '#op/OR-7E09/relay/RUN-T09-RELAY';
+      render(<App />);
+      expect(await screen.findByText('待导入')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '复制提示词' }));
+      expect(await screen.findByText(/已复制/)).toBeTruthy();
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain('补证检索任务');
+      expect(screen.queryByLabelText('补证提示词')).toBeNull();
+
+      allow = false;
+      fireEvent.click(screen.getByRole('button', { name: '复制提示词' }));
+      expect(await screen.findByText(/无法写入剪贴板/)).toBeTruthy();
+      expect(screen.getByLabelText('补证提示词')).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(document, 'execCommand');
+    }
+  });
+
   it('rejects a malformed relay reply, previews a valid one and imports the chosen rows', async () => {
     const base = createMockApi();
     const confirmed: string[][] = [];
