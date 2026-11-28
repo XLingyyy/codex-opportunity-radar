@@ -206,7 +206,12 @@ for (const file of graph.keys()) visitRuntime(file, []);
 
 const portable = new Set();
 function checkBrowser(file, path) {
-  if (isBuiltin(file) || file === 'electron' || file === 'packages/contracts/src/ipc.ts')
+  if (
+    isBuiltin(file) ||
+    file === 'electron' ||
+    file.startsWith('electron/') ||
+    file === 'packages/contracts/src/ipc.ts'
+  )
     errors.add('Browser dependency: ' + [...path, file].join(' -> '));
   if (portable.has(file) || !graph.has(file)) return;
   portable.add(file);
