@@ -3,7 +3,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { jobIsEmpty } from './windows-job.js';
-import type { Binding, CapabilityReport, FailureKind } from '@radar/contracts';
+import {
+  verifiedCapabilities,
+  type Binding,
+  type CapabilityReport,
+  type FailureKind,
+} from '@radar/contracts';
 import {
   writeJsonAtomically,
   type Scheduler,
@@ -63,7 +68,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
     for (const active of this.active.values()) this.forceStopTree(active.binding);
   }
   get reviewCapability() {
-    return this.options.report.enabled;
+    return verifiedCapabilities(this.options.report);
   }
   start(order: WorkOrder) {
     const { binding, token, ...work } = order;

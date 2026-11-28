@@ -10,9 +10,20 @@ export function capabilityGates(checks: CapabilityReport['checks']) {
   };
 }
 
+export function verifiedCapabilities(report: CapabilityReport | undefined) {
+  if (!report?.enabled) return undefined;
+  const passed = capabilityGates(report.checks);
+  const { analysis, research, independent_review } = report.enabled;
+  return {
+    ...(analysis !== undefined && { analysis: analysis && passed.analysis }),
+    research: research && passed.research,
+    independent_review: independent_review && passed.independent_review,
+  };
+}
+
 export function capabilityEnabled(
   report: CapabilityReport | undefined,
   gate: keyof NonNullable<CapabilityReport['enabled']>,
 ) {
-  return report?.enabled?.[gate] === true && capabilityGates(report.checks)[gate];
+  return verifiedCapabilities(report)?.[gate] === true;
 }

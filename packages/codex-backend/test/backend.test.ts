@@ -1095,6 +1095,36 @@ describe.each([
       sandbox.close();
     }
   });
+  it('exposes verified capability flags to the scheduler after a cache refresh', () => {
+    const report = structuredClone(certifiedFixture);
+    const launcher = new CodexWorkerLauncher({
+      workspace: root,
+      report,
+      endpoint: () => 'unused',
+      settle: () => {},
+    });
+    expect(launcher.reviewCapability).toEqual(report.enabled);
+
+    launcher.updateCapability({
+      ...report,
+      checks: report.checks.filter((check) => check.name !== 'review_scope'),
+    });
+    expect(launcher.reviewCapability).toEqual({
+      analysis: true,
+      research: true,
+      independent_review: false,
+    });
+
+    launcher.updateCapability({
+      ...report,
+      enabled: { research: false, independent_review: true },
+    });
+    expect(launcher.reviewCapability).toEqual({ research: false, independent_review: true });
+
+    launcher.updateCapability({ ...report, enabled: undefined });
+    expect(launcher.reviewCapability).toBeUndefined();
+  });
+
   it('gates each stage on precisely its required checks', () => {
     const names = [
       'schema',
