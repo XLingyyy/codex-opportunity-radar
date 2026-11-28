@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   Scheduler,
@@ -22,6 +22,7 @@ import {
 } from '@radar/core';
 import { defaultConfig } from '@radar/mock-api';
 import {
+  addressedProposal,
   editorMetrics,
   roleSchemas,
   vetoKeys,
@@ -103,9 +104,13 @@ afterEach(() => {
   rmSync(dir, { force: true, recursive: true });
 });
 const jobs = () => [...launcher.live.values()];
-const submit = (order: WorkOrder, url = proposal.source_url) =>
+const submit = (
+  order: WorkOrder,
+  url = proposal.source_url,
+  fields: Partial<typeof proposal> = {},
+) =>
   evidenceAckSchema.parse(
-    writer.submit(order.token, 'submit_evidence', { ...proposal, source_url: url }),
+    writer.submit(order.token, 'submit_evidence', { ...proposal, ...fields, source_url: url }),
   );
 function finish(
   order: WorkOrder,
@@ -186,6 +191,71 @@ it('runs five surfers in three slots, freezes actual submissions and reveals onl
   expect(result.seq).toBeLessThan(events('ReviewRevealed')[0]!.seq);
   expect(launcher.peak).toBe(3);
 });
+it('freezes distinct page excerpts in commit order and grants D1 only cited evidence', () => {
+  const run = scheduler.start('ws', { ...config(), surfers: 2 });
+  const [first, peer] = jobs() as [WorkOrder, WorkOrder];
+  const page = proposal.source_url;
+  const status = '发布方上次确认于 2026/11/27';
+  const delivery = '交付内容包括分镜、音画样片和工程文件。';
+  const firstId = submit(first, page + '&utm_source=feed').evidence_id;
+  const otherPageId = submit(peer, 'https://forum.example/post?id=2').evidence_id;
+  const statusId = submit(peer, page + '#status', {
+    idempotency_key: 'status',
+    excerpt: status,
+    locator: '状态栏',
+  }).evidence_id;
+  const duplicateId = submit(first, page + '&utm_medium=link', {
+    idempotency_key: 'same-status',
+    excerpt: status,
+    locator: '页首',
+  }).evidence_id;
+  const deliveryId = submit(first, page, {
+    idempotency_key: 'delivery',
+    excerpt: delivery,
+  }).evidence_id;
+  finish(peer);
+  finish(first);
+
+  const ids = [firstId, otherPageId, statusId, deliveryId];
+  const texts = [proposal.excerpt, proposal.excerpt, status, delivery];
+  const snapshot = scheduler.inspect('ws', run).snapshot!;
+  expect(snapshot.evidence_ids).toEqual(ids);
+  const [host, reviewer] = jobs() as [WorkOrder, WorkOrder];
+  expect(reviewer.artifacts).toEqual([]);
+  expect(reviewer.input_artifacts).toEqual([]);
+  expect(writer.submit(reviewer.token, 'read_evidence', { id: statusId })).toMatchObject({
+    excerpt: status,
+    locator: '状态栏',
+  });
+  expect(() => writer.submit(reviewer.token, 'read_evidence', { id: duplicateId })).toThrow(
+    /reference/,
+  );
+  finish(host);
+  finish(reviewer);
+  const editor = jobs()[0]!;
+  expect([host, reviewer, editor].map((order) => order.binding.role)).toEqual([
+    'host',
+    'reviewer',
+    'editor',
+  ]);
+  for (const order of [host, reviewer, editor]) {
+    expect(order.evidence_snapshot_id).toBe(snapshot.evidence_snapshot_id);
+    expect(order.evidence_ids).toEqual(ids);
+    expect(order.evidence.map((item) => item.excerpt)).toEqual(texts);
+    expect(createHash('sha256').update(JSON.stringify(order.evidence)).digest('hex')).toBe(
+      snapshot.content_hash,
+    );
+  }
+
+  const card = roleSchemas.editor.parse(roleFixture(editor));
+  card.raw_materials[0]!.evidence_refs = [statusId];
+  launcher.live.delete(editor.binding.attempt_id);
+  scheduler.settle('ws', editor.binding.attempt_id, 'completed', card);
+  const d1 = jobs()[0]!;
+  expect(d1.binding.variant).toBe('d1');
+  expect(new Set(d1.evidence_ids)).toEqual(new Set([firstId, statusId]));
+  expect(() => writer.submit(d1.token, 'read_evidence', { id: deliveryId })).toThrow(/reference/);
+});
 it('stops after two stagnant rounds and passes the counted gaps into a fresh thread', () => {
   const run = scheduler.start('ws', config());
   const first = jobs()[0]!;
@@ -246,7 +316,12 @@ it('pauses, drains the owned turn, resumes with a new lease, and preserves ACKs 
   const next = jobs()[0]!;
   expect(next.binding.lease_generation).toBe(old.binding.lease_generation + 1);
   expect(next.binding.attempt_id).not.toBe(old.binding.attempt_id);
+  submit(next, proposal.source_url + '#budget', {
+    excerpt: '另有样片预算',
+    proposed_type: 'buyer_budget',
+  });
   scheduler.cancel('ws', run);
+  expect(scheduler.inspect('ws', run).run.coverage).toMatchObject({ sources: 1, buyers: 0 });
   expect(scheduler.inspect('ws', run).run.surf_result).toEqual({
     outcome: 'cancelled',
     coverage_met: true,
@@ -412,9 +487,10 @@ it('counts L0 channel, buyer and counterevidence fields using the first distinct
   for (const fields of [
     { source_channel: 'forum', proposed_type: 'explicit_paid_request' },
     {
-      source_channel: 'official',
+      source_channel: 'community',
       proposed_type: 'counterevidence',
       source_url: proposal.source_url + '&utm_campaign=dup',
+      excerpt: '本轮征集已结束',
       idempotency_key: 'dup',
     },
     {
@@ -423,11 +499,26 @@ it('counts L0 channel, buyer and counterevidence fields using the first distinct
       source_url: 'https://public.example/policy',
       idempotency_key: 'original',
     },
+    {
+      source_channel: 'marketplace',
+      proposed_type: 'buyer_budget',
+      source_url: 'https://public.example/policy#budget',
+      excerpt: '本页另列预算',
+      idempotency_key: 'budget',
+    },
+    {
+      source_channel: 'publication',
+      proposed_type: 'trend_trigger',
+      source_url: 'https://public.example/policy#news',
+      excerpt: '平台刚发布了新公告',
+      idempotency_key: 'trend',
+    },
   ])
     writer.submit(order.token, 'submit_evidence', { ...proposal, ...fields });
   finish(order);
   expect(scheduler.inspect('ws', run).rounds[0]).toMatchObject({
-    coverage: { sources: 2, channels: 2, buyers: 1, counterevidence: 1 },
+    coverage: { sources: 2, channels: 2, buyers: 1, counterevidence: 1, trend_sources: 0 },
+    new_qualified: 2,
     result: { outcome: 'covered' },
   });
 });
@@ -834,6 +925,48 @@ function openLegacy(events: Envelope[]) {
   restart(path);
   return path;
 }
+it.each(['full', 'six-field'] as const)(
+  'replays the %s hash and IDs of a page-only snapshot',
+  (format) => {
+    const frozen = legacyLog.find((e) => e.event_type === 'EvidenceSnapshotFrozen')!;
+    const snapshot = scheduleEvents.EvidenceSnapshotFrozen.parse(frozen.payload);
+    const submitted = legacyLog.find((e) => e.event_type === 'EvidenceSubmitted')!;
+    const body = addressedProposal.parse(submitted.payload);
+    const extra = {
+      ...submitted,
+      event_id: randomUUID(),
+      idempotency_key: 'later-excerpt',
+      payload: { ...body, model_proposal: { ...body.model_proposal, excerpt: '同页的另一条原话' } },
+    };
+    const history = legacyLog.slice(0, frozen.seq);
+    history.splice(submitted.seq, 0, extra);
+    const prefix = history.map((event, index) => {
+      let payload = event.payload;
+      if (format === 'six-field' && event.event_type === 'RunScheduled') {
+        const plan = scheduleEvents.RunScheduled.parse(payload);
+        delete plan.initial_rules;
+        payload = plan;
+      }
+      if (format === 'six-field' && event === frozen) {
+        // SHA-256 of the archived item's original six JSON fields, in their stored order.
+        payload = {
+          ...snapshot,
+          content_hash: '5e291687a23de81ee1ed2d192cf1683535914bedadec96fd4d4243cbdd119e3d',
+        };
+      }
+      return { ...event, seq: index + 1, payload };
+    });
+    openLegacy(prefix);
+    const [host, reviewer] = jobs() as [WorkOrder, WorkOrder];
+    expect(host.evidence_ids).toEqual([submitted.event_id]);
+    expect(reviewer.evidence_ids).toEqual(host.evidence_ids);
+    expect(() => writer.submit(reviewer.token, 'read_evidence', { id: extra.event_id })).toThrow(
+      /reference/,
+    );
+    expect(events('EvidenceSnapshotFrozen')).toEqual([prefix.at(-1)]);
+    expect(writer.readFrom(1).slice(0, prefix.length)).toEqual(prefix);
+  },
+);
 it('recovers an interrupted historical launch retry using only the public D1 work order', () => {
   const retry = legacyLog.findIndex((e) => e.event_type === 'StageRetryRequested');
   const prefix = legacyLog.slice(0, retry + 1);

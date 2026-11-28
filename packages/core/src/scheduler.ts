@@ -505,11 +505,15 @@ export class Scheduler {
     return true;
   }
   private cancelRun(writer: WorkspaceWriter, current: ScheduledRun, reason: string) {
-    const evidence = researchEvidence(current.run.run_id, this.view(writer).view.evidence.values());
-    const { coverage, gaps } = measureCoverage(evidence, current.run.config.targets);
+    const sources = researchEvidence(
+      current.run.run_id,
+      this.view(writer).view.evidence.values(),
+      'source',
+    );
+    const { coverage, gaps } = measureCoverage(sources, current.run.config.targets);
     emit(writer, current.run.run_id, 'RunCancelled', {
       reason,
-      coverage: { ...coverage, ...trendCoverage(current, evidence) },
+      coverage: { ...coverage, ...trendCoverage(current, sources) },
       coverage_met: gaps.length === 0,
     });
   }
@@ -614,7 +618,6 @@ export class Scheduler {
       return true;
     };
     if (run.state === 'surfing') {
-      const evidence = () => researchEvidence(run.run_id, state.view.evidence.values());
       const final = current.rounds.at(-1)?.result;
       if (!final) {
         const outcomes: string[] = [];
@@ -649,7 +652,8 @@ export class Scheduler {
           } else if (previous.end) outcomes.push(previous.end.outcome);
         }
         if (outcomes.length !== run.workers.length) return false;
-        emit(writer, run.run_id, 'RoundEvaluated', evaluateRound(current, evidence(), outcomes));
+        const sources = researchEvidence(run.run_id, state.view.evidence.values(), 'source');
+        emit(writer, run.run_id, 'RoundEvaluated', evaluateRound(current, sources, outcomes));
         return true;
       }
       if (run.stages.surfing === 'running') {
@@ -665,7 +669,9 @@ export class Scheduler {
         return true;
       }
       if (!current.snapshot) {
-        const frozen = evidence().map(snapshotItem);
+        const frozen = researchEvidence(run.run_id, state.view.evidence.values(), 'excerpt').map(
+          snapshotItem,
+        );
         const ids = frozen.map((item) => item.evidence_id);
         const present = new Set(
           current.attempts

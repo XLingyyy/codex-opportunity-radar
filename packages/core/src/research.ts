@@ -52,12 +52,17 @@ function canonicalSource(raw: string) {
   url.search = url.searchParams.toString();
   return url.href;
 }
-export function researchEvidence(runId: string, observations: Iterable<SourceObservation>) {
+export function researchEvidence(
+  runId: string,
+  observations: Iterable<SourceObservation>,
+  distinctBy: 'source' | 'excerpt',
+) {
   const unique = new Map<string, SourceObservation>();
   for (const item of observations) {
     if (item.program.run_id !== runId || item.program.stage_id !== 'surfing') continue;
     const url = canonicalSource(item.model_proposal.source_url);
-    if (!unique.has(url)) unique.set(url, item);
+    const key = distinctBy === 'source' ? url : JSON.stringify([url, item.model_proposal.excerpt]);
+    if (!unique.has(key)) unique.set(key, item);
   }
   return [...unique.values()];
 }
