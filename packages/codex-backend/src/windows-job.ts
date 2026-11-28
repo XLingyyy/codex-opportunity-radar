@@ -7,17 +7,40 @@ import {
 import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const jobs = new WeakMap<ChildProcess, { stop: () => Promise<void> }>();
 const source = fileURLToPath(new URL('../windows/OwnedJob.cs', import.meta.url));
-const init = "$ErrorActionPreference='Stop'; Add-Type -Path $env:RADAR_JOB_SOURCE; ";
+// Windows PowerShell's Add-Type source compiler loses characters outside the ANSI
+// code page in its absolute output path. Give the same framework compiler a
+// relative output name inside this monitor's private working directory.
+const init = `
+$ErrorActionPreference = 'Stop'
+$compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+& $compiler /nologo /noconfig /target:library /reference:System.dll /out:OwnedJob.dll $env:RADAR_JOB_SOURCE | Out-Null
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Add-Type -LiteralPath './OwnedJob.dll'
+`;
 function powershell() {
   return join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
 }
+function jobHostOptions(scratch: string, receipt?: string) {
+  const cwd = mkdtempSync(join(resolve(scratch), '.job-'));
+  return {
+    cwd,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      TEMP: cwd,
+      TMP: cwd,
+      RADAR_JOB_SOURCE: source,
+      RADAR_JOB_RECEIPT: receipt ? resolve(scratch, receipt) : '',
+    },
+  };
+}
 export async function jobIsEmpty(scratch: string, receipt: string) {
-  const temp = mkdtempSync(join(scratch, '.job-'));
+  const options = jobHostOptions(scratch, receipt);
   try {
     const { stdout } = await promisify(execFile)(
       powershell(),
@@ -27,22 +50,11 @@ export async function jobIsEmpty(scratch: string, receipt: string) {
         '-Command',
         init + '[RadarOwnedJob]::Empty($env:RADAR_JOB_RECEIPT)',
       ],
-      {
-        cwd: scratch,
-        windowsHide: true,
-        timeout: 10000,
-        env: {
-          ...process.env,
-          TEMP: temp,
-          TMP: temp,
-          RADAR_JOB_SOURCE: source,
-          RADAR_JOB_RECEIPT: receipt,
-        },
-      },
+      { ...options, timeout: 10000 },
     );
     return stdout.trim() === 'True';
   } finally {
-    rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
+    rmSync(options.cwd, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 export function attachJob(
@@ -51,7 +63,7 @@ export function attachJob(
   start: () => void,
   receipt?: string,
 ) {
-  const temp = mkdtempSync(join(scratch, '.job-'));
+  const options = jobHostOptions(scratch, receipt);
   const host = spawn(
     powershell(),
     [
@@ -61,16 +73,8 @@ export function attachJob(
       init + '[RadarOwnedJob]::Monitor([int]$env:RADAR_JOB_PID,$env:RADAR_JOB_RECEIPT)',
     ],
     {
-      cwd: scratch,
-      windowsHide: true,
-      env: {
-        ...process.env,
-        TEMP: temp,
-        TMP: temp,
-        RADAR_JOB_SOURCE: source,
-        RADAR_JOB_PID: String(owner.pid),
-        RADAR_JOB_RECEIPT: receipt ?? '',
-      },
+      ...options,
+      env: { ...options.env, RADAR_JOB_PID: String(owner.pid) },
       stdio: ['pipe', 'pipe', 'pipe'],
     },
   );
@@ -89,7 +93,7 @@ export function attachJob(
   host.on('error', () => {});
   const closed = new Promise<void>((resolve, reject) =>
     host.once('close', () => {
-      rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
+      rmSync(options.cwd, { recursive: true, force: true, maxRetries: 3 });
       if (!ready) {
         owner.kill();
         if (closing) resolve();
