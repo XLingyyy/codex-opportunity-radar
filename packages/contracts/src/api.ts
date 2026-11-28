@@ -274,6 +274,7 @@ export const decisionSchema = z.strictObject({
 });
 export type Opportunity = z.infer<typeof opportunitySchema>;
 export type Run = z.infer<typeof runSchema>;
+export type OpportunityCard = NonNullable<NonNullable<Run['research']>['card']>;
 export type ManualTask = z.infer<typeof taskSchema>;
 export type ManualMaterial = z.infer<typeof materialSchema>;
 export const manualTaskViewSchema = taskSchema.extend({

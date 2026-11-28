@@ -9,6 +9,7 @@ import {
   type Run,
   type Binding,
 } from '@radar/contracts';
+import { scoreOpportunity } from './scoring.js';
 import { computeMetrics } from './metrics.js';
 export interface Results {
   pin?: { rules: Rules; rules_version: string };
@@ -148,63 +149,7 @@ export function projectResearch(run: Run, r: Results): Research | null {
     claims = registeredClaims(r.host),
     editor = r.card,
     review = r.review;
-  const metrics = r.d2 ? computeMetrics(r.d2, r.chainEconomics) : [],
-    hourly = metrics.find((m) => m.metric === 'hourly_return_v1');
-  const lower = hourly?.interval?.[0] ?? hourly?.estimate,
-    reference = rules.cost_assumptions.find(
-      (a) => a.assumption_id === 'reference_hourly_labor' && a.unit === 'fen_per_hour',
-    )?.value;
-  const hourlyTier =
-    lower === undefined || lower === null || !reference || reference <= 0
-      ? null
-      : lower <= 0
-        ? 0
-        : lower < reference
-          ? 1
-          : lower < 2 * reference
-            ? 2
-            : 3;
-  const scored: NonNullable<NonNullable<Research['card']>['dimensions']> = {};
-  let earned = 0;
-  let possible = 0;
-  const deferred: string[] = [];
-  const unknown: string[] = [];
-  for (const [name, dim] of Object.entries(rules.dimensions)) {
-    if (name === 'hourly_return' && rules.hourly_return_scoring === 'deferred') {
-      deferred.push(name);
-      scored[name] = { tier: null, points: null, basis: [], reason: '未评，等待补证' };
-      continue;
-    }
-    possible += dim.max;
-    const judgment =
-      name === 'hourly_return'
-        ? {
-            tier: hourlyTier,
-            basis: hourly?.evidence_refs ?? [],
-            reason: '按单位人工小时收益情景下界与参考时薪定档',
-          }
-        : editor?.dimensions[name as keyof EditorCard['dimensions']];
-    const tier = dim.tiers.find((t) => t.tier === judgment?.tier);
-    if (!tier) unknown.push(name);
-    earned += tier?.points ?? 0;
-    scored[name] = {
-      tier: tier?.tier ?? null,
-      points: tier?.points ?? 0,
-      basis: judgment?.basis ?? [],
-      reason: judgment?.reason ?? '等待整理',
-    };
-  }
-  const score = Math.round((earned * 100) / possible);
-  const grade = rules.grades.find((g) => score >= g.min_score)!.grade;
-  const recommendable =
-    !!editor &&
-    !Object.values(review?.output.veto ?? {}).some((v) => v.result === 'fail') &&
-    r.revealed === true &&
-    review?.mode === 'independent' &&
-    review.output.verdict === 'supports_action' &&
-    score >= rules.recommendation.min_score &&
-    editor.evidence_level.level >= rules.recommendation.min_evidence_level &&
-    Object.values(editor.veto).every((v) => v.result === 'pass');
+  const metrics = r.d2 ? computeMetrics(r.d2, r.chainEconomics) : [];
   const vetoItems =
     review && r.revealed
       ? Object.entries(review.output.veto).flatMap(([k, v]) => {
@@ -308,20 +253,12 @@ export function projectResearch(run: Run, r: Results): Research | null {
                 ) === i,
             ),
           summary: editor.summary,
-          grade,
-          score,
-          score_band:
-            grade.slice(0, 480) +
-            ' 档 · ' +
-            unknown.length +
-            ' 项未知' +
-            (deferred.length ? ' · ' + deferred.length + ' 项未评' : ''),
-          score_basis: { earned, possible },
-          deferred_dimensions: deferred,
-          unknown_dimensions: unknown,
-          recommendable,
-          dimensions: scored,
-          recommendation_threshold: rules.recommendation.min_score,
+          ...scoreOpportunity(
+            editor,
+            rules,
+            metrics,
+            r.revealed && review?.mode === 'independent' ? review.output : undefined,
+          ),
           numbers: editor.numbers,
           signals: editor.timing.signals.map((s) => s.signal),
           next_review: (editor.timing.next_review_condition.trim() || '等待整理').slice(0, 512),

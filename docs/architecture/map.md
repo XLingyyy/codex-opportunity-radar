@@ -45,7 +45,7 @@ flowchart LR
 | 数据 | 权威位置 | 生命周期与读取路径 |
 | --- | --- | --- |
 | 机会、配置快照、证据、结算、人工决定、经营参数版本 | 独占 writer 追加的 `events.jsonl` | `store.ts` 负责序号、幂等、刷盘与损坏尾部隔离。`manifest.json` 记录兼容版本和已提交位置。 |
-| 阶段、机会状态、卡片、材料、最近决定 | `project` 的事件归约 | `role-data.ts` 组装研究结果，`workbench.ts` 提供查询。重开工作区由日志重建。 |
+| 阶段、机会状态、卡片、材料、最近决定 | `project` 的事件归约 | `role-data.ts` 组装研究结果，`scoring.ts` 按固定规则计算得分及推荐资格，`workbench.ts` 提供查询。重开工作区由日志重建。 |
 | 活动尝试、占用时长、剩余预算、重试次数 | `schedule-view.ts` 从相同日志归约的调度视图 | `Scheduler` 按序消费；不确定的旧进程保留占用直到确认终止。 |
 | 写锁、活动令牌与进程归属 | 工作区锁、writer 内存、后端 owner 收据 | 令牌绑定工作区、运行、角色、尝试与租约代次。重开后按事件和收据恢复。 |
 | 评分、提示词和模型输出约束 | `core/rules`、`core/prompts`、`contracts/src/roles` | 新运行固定有效规则，`work-order.ts` 选择各角色能看到的数据并固定提示词和 schema 指纹。旧运行依据自己的 pin。 |
