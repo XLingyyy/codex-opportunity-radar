@@ -11,6 +11,7 @@
     "apps/*"
   ],
   "scripts": {
+    "check:architecture": "node scripts/architecture.mjs",
     "probe": "node packages/codex-backend/dist/manual.js probe",
     "smoke:codex": "node packages/codex-backend/dist/manual.js smoke",
     "test": "vitest run",

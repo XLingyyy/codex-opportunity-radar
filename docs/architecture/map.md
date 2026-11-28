@@ -34,6 +34,12 @@ flowchart LR
 | `packages/mock-api` | `createMockApi` 与固定演示数据，运行在开发预览与测试中。 | 回放走真实投影，合成执行和计时归演示包，固定规则通过 `@radar/core/rules/*.json` 读取。 |
 | `apps/desktop` | main 组装会话和 IPC，preload 暴露 `RadarApi`，renderer 通过 `loadApi` 获取它。 | 文件和进程权限止于主进程。组件只消费 API 视图，设计变量在 `styles.css`，共享控件在 `ui.tsx`。 |
 
+## 文件级依赖图与边界检查
+
+在根目录执行 `npm run check:architecture` 检查各 workspace 的生产源码。执行 `npm run --silent check:architecture -- --dot` 可输出当前文件级 Graphviz 图，实线表示运行时边，虚线表示显式类型依赖。扫描覆盖 TS、TSX、preload 的 CTS，以及静态导入、再导出、字面量动态导入和网关可执行入口。外部协议生成物和测试夹具单独维护。
+
+包的 `exports` 界定可访问的入口。`scripts/architecture.mjs` 约束包和桌面三个进程之间的方向，检查运行时循环，并从 renderer、演示和可移植投影入口遍历 Node/Electron 依赖。preload 中的通道常量由 TypeScript 内联，运行中的窗口和 IPC 测试另外验证实际桥接。
+
 ## 持久状态和派生状态
 
 | 数据 | 权威位置 | 生命周期与读取路径 |

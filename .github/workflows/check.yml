@@ -1,0 +1,23 @@
+name: Check
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node -p "require('electron')"
+      - run: npm run check:architecture
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm run typecheck:renderer
+      - run: npm test -- --maxWorkers=1 --minWorkers=1
+      - run: npm run test:renderer
+      - run: npm run start -w @radar/desktop -- --test-smoke
