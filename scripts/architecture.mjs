@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
@@ -50,18 +50,33 @@ for (const manifest of ts.sys.readDirectory(
   }
 }
 
+function resolveSource(specifier, importer) {
+  return ts.resolveModuleName(
+    specifier,
+    importer,
+    { moduleResolution: ts.ModuleResolutionKind.Bundler, resolveJsonModule: true, allowJs: true },
+    ts.sys,
+  ).resolvedModule?.resolvedFileName;
+}
+
+// On a clean checkout, Node resolves unpublished build outputs through the workspace symlink.
+function workspacePath(path) {
+  return existsSync(path) ? realpathSync(path) : join(workspacePath(dirname(path)), basename(path));
+}
+
 function publicTarget(specifier, name) {
   // Node validates package exports. Map the published JS back through the package's tsc layout.
-  const path = fileURLToPath(import.meta.resolve(specifier));
-  if (path.endsWith('.json')) return local(path);
+  const path = workspacePath(fileURLToPath(import.meta.resolve(specifier)));
+  if (path.endsWith('.json')) {
+    if (!existsSync(path)) throw new Error('Missing exported asset ' + specifier);
+    return local(path);
+  }
   const { dir } = packages.get(name);
   const config = json(local(join(dir, 'tsconfig.json'))).compilerOptions;
-  const source = resolve(
-    dir,
-    config.rootDir ?? 'src',
-    relative(resolve(dir, config.outDir), path),
-  ).replace(/\.[cm]?js$/, '.ts');
-  if (!owners.has(local(source))) throw new Error('No source for exported entry ' + specifier);
+  const entry = resolve(dir, config.rootDir ?? 'src', relative(resolve(dir, config.outDir), path));
+  const source = resolveSource('./' + basename(entry), entry);
+  if (!source || !owners.has(local(source)))
+    throw new Error('No source for exported entry ' + specifier);
   return local(source);
 }
 
@@ -80,21 +95,12 @@ function record(file, specifier, typeOnly) {
       graph.get(file).push({ target: local(asset), typeOnly });
       return;
     }
-    const found = ts.resolveModuleName(
-      specifier,
-      join(root, file),
-      {
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        resolveJsonModule: true,
-        allowJs: true,
-      },
-      ts.sys,
-    ).resolvedModule;
+    const found = resolveSource(specifier, join(root, file));
     if (!found) {
       fail('unresolved local module');
       return;
     }
-    target = local(found.resolvedFileName);
+    target = local(found);
     const other = owners.get(target);
     const sharedFixture =
       name === 'mock-api' && target.startsWith('fixtures/') && target.endsWith('.json');

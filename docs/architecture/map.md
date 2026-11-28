@@ -55,7 +55,7 @@ flowchart LR
 
 ## 技术选择与验证入口
 
-- TypeScript project references 构建服务侧 ESM 和 preload 的 CommonJS。Vite 负责 React 渲染层；桌面启动自检验证生产构建和 preload 实际握手。
+- 各 TypeScript 入口继承根配置的严格类型和未使用声明检查。project references 构建服务侧 ESM 和 preload 的 CommonJS。Vite 负责 React 渲染层，桌面启动自检验证生产构建和 preload 实际握手。
 - Zod 校验边界，模型侧采用转换后的 JSON Schema；协议快照由 Ajv 校验。它们分别服务于应用数据、模型输出和外部线协议。
 - `failure.ts` 定义可公开的失败类别与说明；后端分类，调度器根据持久化结算决定能否重试；主进程日志以事件名、标识和类别为主。窗口通过经过校验的 IPC 接收可展示的信息。
 - 操作系统、环境变量和启动方式集中于进程启动、MCP stdio、Electron 入口。内核读取工作区规则，浏览器不直接读取磁盘或环境凭据。
