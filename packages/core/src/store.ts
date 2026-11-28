@@ -7,9 +7,9 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   writeFileSync,
 } from 'node:fs';
+import { syncDirectory, writeJsonAtomically } from './atomic-json.js';
 import { acquireWriterLock } from './lock.js';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -47,26 +47,6 @@ export function scopedKey(
     scope.attempt_id,
     key,
   ]);
-}
-
-function syncDirectory(dir: string) {
-  // Windows lacks a portable directory fsync in Node. All regular files are flushed.
-  if (process.platform === 'win32') return;
-  const fd = openSync(dir, 'r');
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-function writeDurable(path: string, data: string | Buffer) {
-  const fd = openSync(path, 'wx', 0o600);
-  try {
-    writeFileSync(fd, data);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
 }
 
 export function readWorkspaceManifest(directory: string) {
@@ -139,7 +119,11 @@ export class JsonlEventStore implements EventStore {
     if (manifest && manifest.last_committed_seq > this.events.length)
       throw new Error('Committed events missing from log');
     if (bytes.length > end) {
-      writeDurable(join(this.dir, 'quarantine-' + randomUUID() + '.bin'), bytes.subarray(end));
+      writeFileSync(join(this.dir, 'quarantine-' + randomUUID() + '.bin'), bytes.subarray(end), {
+        flag: 'wx',
+        mode: 0o600,
+        flush: true,
+      });
       syncDirectory(this.dir);
       // Windows append handles do not grant truncation rights. Hold the same
       // workspace lock throughout recovery and retain append-only writes afterwards.
@@ -162,10 +146,7 @@ export class JsonlEventStore implements EventStore {
       projection_version: 1,
       last_committed_seq: this.events.length,
     };
-    const temporaryPath = join(this.dir, 'manifest-' + randomUUID() + '.tmp');
-    writeDurable(temporaryPath, JSON.stringify(manifest) + '\n');
-    renameSync(temporaryPath, join(this.dir, 'manifest.json'));
-    syncDirectory(this.dir);
+    writeJsonAtomically(join(this.dir, 'manifest.json'), manifest);
   }
   private index(event: Envelope) {
     this.events.push(event);

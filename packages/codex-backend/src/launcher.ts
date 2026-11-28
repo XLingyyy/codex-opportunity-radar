@@ -1,10 +1,15 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { jobIsEmpty } from './windows-job.js';
 import type { Binding, CapabilityReport, FailureKind } from '@radar/contracts';
-import type { Scheduler, WorkerLauncher, WorkOrder } from '@radar/core';
+import {
+  writeJsonAtomically,
+  type Scheduler,
+  type WorkerLauncher,
+  type WorkOrder,
+} from '@radar/core';
 import { AppServerBackend, type BackendOptions } from './backend.js';
 import { alive } from './process.js';
 import { BackendError } from './protocol.js';
@@ -48,10 +53,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
     );
   }
   private save(b: Binding, owner: Owner) {
-    const path = this.path(b);
-    const tmp = path + '.' + randomUUID();
-    writeFileSync(tmp, JSON.stringify(owner), { flag: 'wx', mode: 0o600 });
-    renameSync(tmp, path);
+    writeJsonAtomically(this.path(b), owner);
   }
   updateCapability(report: CapabilityReport, command?: BackendOptions['command']) {
     this.options.report = report;

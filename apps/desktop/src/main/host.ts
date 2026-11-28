@@ -30,6 +30,7 @@ import {
 } from '@radar/codex-backend';
 import {
   WorkspaceWriter,
+  writeJsonAtomically,
   readWorkspaceManifest,
   Scheduler,
   StageRetryError,
@@ -46,7 +47,7 @@ import {
   project,
   type WorkerLauncher,
 } from '@radar/core';
-import { Capabilities, saveJson } from './capabilities.js';
+import { Capabilities } from './capabilities.js';
 import { RecentWorkspaces, forbidden, info, UserError, type Recent } from './workspaces.js';
 
 type Launcher = WorkerLauncher & {
@@ -165,7 +166,7 @@ export class DesktopHost implements RadarApi {
         );
         if ((expected && expected !== workspace_id) || (legacy && legacy !== workspace_id))
           throw new UserError('工作区标识不匹配');
-        if (!existsSync(identity)) saveJson(identity, workspace_id);
+        if (!existsSync(identity)) writeJsonAtomically(identity, workspace_id);
         const view = history.reduce(project, emptyProjection());
         writer.onAppend((event) => {
           project(view, event);

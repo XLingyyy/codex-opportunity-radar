@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { release, type } from 'node:os';
 import { capabilitySchema, type CapabilityReport } from '@radar/contracts';
 import {
@@ -11,16 +11,8 @@ import {
   type Command,
 } from '@radar/codex-backend';
 
-export function saveJson(path: string, value: unknown) {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = path + '.' + randomUUID();
-  try {
-    writeFileSync(tmp, JSON.stringify(value) + '\n', { flag: 'wx', mode: 0o600 });
-    renameSync(tmp, path);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
-}
+import { writeJsonAtomically } from '@radar/core';
+
 export function unchecked(version = 'unknown', path?: string): CapabilityReport {
   return {
     cli_version: version,
@@ -74,7 +66,7 @@ export class Capabilities {
   private async perform() {
     const cli = await this.identify().catch(() => null);
     if (!cli) return unchecked();
-    saveJson(this.path(cli.cmd, cli.version), unchecked(cli.version, cli.cmd.path));
+    writeJsonAtomically(this.path(cli.cmd, cli.version), unchecked(cli.version, cli.cmd.path));
     const parent = join(this.data, 'probes');
     mkdirSync(parent, { recursive: true, mode: 0o700 });
     const dir = join(parent, randomUUID());
@@ -88,7 +80,7 @@ export class Capabilities {
         report.cli_version === cli.version && report.cli_path === cli.cmd.path
           ? report
           : unchecked(cli.version, cli.cmd.path);
-      saveJson(this.path(cli.cmd, cli.version), saved);
+      writeJsonAtomically(this.path(cli.cmd, cli.version), saved);
       return saved;
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
