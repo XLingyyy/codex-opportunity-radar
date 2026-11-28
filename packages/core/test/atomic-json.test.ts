@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { acquireWriterLock } from '../src/lock.js';
 import { writeJsonAtomically } from '../src/atomic-json.js';
 
 vi.mock('node:fs', async (load) => {
@@ -34,6 +35,23 @@ it.runIf(process.platform === 'win32')(
     expect(renameSync).toHaveBeenCalledTimes(2);
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ version: 2 });
     expect(readdirSync(dir)).toEqual(['metadata.json']);
+  },
+);
+
+it.runIf(process.platform === 'win32')(
+  'retries publishing an unoccupied guard and rejects a live owner',
+  () => {
+    vi.mocked(renameSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error('sharing conflict'), { code: 'EPERM' });
+    });
+    const lock = acquireWriterLock(dir);
+    try {
+      const owner = readFileSync(join(dir, 'writer.guard', 'owner'), 'utf8');
+      expect(() => acquireWriterLock(dir)).toThrow(/lock/i);
+      expect(readFileSync(join(dir, 'writer.guard', 'owner'), 'utf8')).toBe(owner);
+    } finally {
+      lock.release();
+    }
   },
 );
 
