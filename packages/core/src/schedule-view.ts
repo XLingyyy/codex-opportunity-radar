@@ -16,7 +16,7 @@ export interface Attempt extends Payload<'AttemptStarted'> {
   failures?: string[];
   cancelAt?: number;
   forceRequested?: boolean;
-  end?: Payload<'AttemptSettled'> & { resultId: string };
+  end?: ReturnType<typeof readSettlement> & { resultId: string };
 }
 export interface ScheduledRun {
   plan: Payload<'RunScheduled'>;

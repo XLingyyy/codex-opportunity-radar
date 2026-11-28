@@ -16,7 +16,7 @@ function hourlyReturnTier(lower: number | null | undefined, reference?: number) 
 
 // Use the rules pinned to this run, including the original hourly-return policy on replay.
 export function scoreOpportunity(
-  editor: EditorCard,
+  editor: Pick<EditorCard, 'dimensions' | 'evidence_level' | 'veto'>,
   rules: Rules,
   metrics: NumberRecord[],
   independentReview: ReviewerOutput | undefined,

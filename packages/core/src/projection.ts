@@ -23,6 +23,7 @@ import {
 import { register, scopedLaunchIds, projectResearch, type Results } from './role-data.js';
 export {
   decisionError,
+  launchBlockReason,
   operatingParameters,
   economicsHistory,
   EconomicsError,
@@ -129,13 +130,17 @@ function updateOpportunity(view: Projection, run: Run, at: string) {
     view.reachedDecision.add(run.run_id);
   const opportunity = mustGet(view.opportunities, run.config.opportunity_id);
   if (opportunity.latest_run_id === run.run_id && !view.decisions.has(opportunity.opportunity_id)) {
-    opportunity.status = run.research?.card?.compliance_veto
-      ? '做法被否决'
-      : run.stages['launch-research'] === 'skipped' && run.surf_result?.coverage_met === false
-        ? '证据不足'
-        : run.config.mode === 'discovery' && ['planned', 'surfing'].includes(run.state)
-          ? '发现中'
-          : stageLabels[run.state];
+    const boundary = run.research?.discovery_exclusion ?? run.research?.card?.delivery_boundary;
+    opportunity.status =
+      boundary?.blocked && boundary.message
+        ? boundary.message
+        : run.research?.card?.compliance_veto
+          ? '做法被否决'
+          : run.stages['launch-research'] === 'skipped' && run.surf_result?.coverage_met === false
+            ? '证据不足'
+            : run.config.mode === 'discovery' && ['planned', 'surfing'].includes(run.state)
+              ? '发现中'
+              : stageLabels[run.state];
     opportunity.updated_at = at;
   }
 }

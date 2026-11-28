@@ -1,6 +1,7 @@
 import { it, expect } from 'vitest';
 import { z } from 'zod';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import {
   bindingSchema,
   toolInputs,
@@ -80,6 +81,155 @@ const ctx = (b: (typeof roles)[number]): ValidationInput => ({
   results,
 });
 const check = (b: (typeof roles)[number], raw: unknown) => validateOutput(raw, ctx(b));
+const onlineMarket = {
+  region: null,
+  currency: null,
+  language: null,
+  platforms: [],
+  notes: null,
+  delivery_mode: 'online_only' as const,
+};
+const rental = {
+  title: '手机短租',
+  payer: '观众',
+  offering: '手机',
+  claims: ['C1'],
+  buyer_motives: [],
+  delivery_assessment: {
+    status: 'requires_offline' as const,
+    reason: '需要当面归还手机',
+    evidence_refs: ['E1'],
+  },
+};
+it.each(['host', 'editor'] as const)(
+  'validates cited, qualitative delivery inferences from %s',
+  (role) => {
+    const judge = (assessment: unknown) =>
+      validateOutput(
+        role === 'host'
+          ? { ...host, candidates: [{ ...rental, delivery_assessment: assessment }] }
+          : { ...editor, delivery_assessment: assessment },
+        { ...ctx({ role }), mode: 'discovery', market: onlineMarket },
+      );
+    expect(judge(rental.delivery_assessment).artifact).not.toBeNull();
+    for (const status of ['fully_online', 'requires_offline'])
+      for (const evidence_refs of [[], ['outside-snapshot']])
+        expect(judge({ ...rental.delivery_assessment, status, evidence_refs }).artifact).toBeNull();
+    for (const reason of [' ', '需支付９９元押金', '需跑三趟', 'see https://example.org/'])
+      expect(judge({ ...rental.delivery_assessment, reason }).artifact).toBeNull();
+    expect(
+      judge({ status: 'unknown', reason: '缺少交付流程', evidence_refs: [] }).artifact,
+    ).not.toBeNull();
+  },
+);
+
+it('binds the editor offering and transaction to the chosen, previously assessed discovery candidate', () => {
+  const online = {
+    ...rental,
+    offering: '攻略文件',
+    delivery_assessment: {
+      status: 'fully_online' as const,
+      reason: '可下载',
+      evidence_refs: ['E2'],
+    },
+  };
+  const input: ValidationInput = {
+    ...ctx({ role: 'editor' }),
+    mode: 'discovery',
+    market: onlineMarket,
+    results: {
+      ...results,
+      host: { result: 'result', output: { ...host, candidates: [rental, online] } },
+    },
+  };
+  const selection = {
+    ...editor,
+    selected_candidate_index: 1,
+    delivery_assessment: null,
+    payer: { statement: online.payer, claims: [] },
+    offering: { statement: online.offering, claims: [] },
+  };
+  expect(validateOutput(selection, input).artifact).not.toBeNull();
+  for (const patch of [
+    { selected_candidate_index: null },
+    { selected_candidate_index: 2 },
+    { selected_candidate_index: 0 },
+    { delivery_assessment: rental.delivery_assessment },
+    { offering: { statement: rental.offering, claims: [] } },
+    { transaction_event: { ...editor.transaction_event, offer: rental.offering } },
+  ])
+    expect(validateOutput({ ...selection, ...patch }, input).artifact).toBeNull();
+  const unknown = {
+    ...rental,
+    delivery_assessment: { ...rental.delivery_assessment, status: 'unknown' as const },
+  };
+  input.results.host!.output.candidates = [rental, unknown];
+  expect(
+    validateOutput({ ...selection, offering: { statement: unknown.offering, claims: [] } }, input)
+      .artifact,
+  ).not.toBeNull();
+});
+
+it.each(['legacy', 'current'] as const)(
+  'keeps %s scores and grades independent of the delivery gate',
+  (generation) => {
+    const run = newRun('run', { ...defaultConfig(), market: onlineMarket }, results.snapshot!.at);
+    const scored = structuredClone(editor);
+    const rules = loadRules(undefined, generation);
+    for (const key of Object.keys(scored.dimensions) as (keyof typeof scored.dimensions)[])
+      Object.assign(scored.dimensions[key], {
+        tier: rules.rules.dimensions[key].tiers.at(-1)!.tier,
+        basis: ['E1'],
+      });
+    for (const v of Object.values(scored.veto)) Object.assign(v, { result: 'pass', basis: ['E1'] });
+    scored.evidence_level = { level: 'E2', basis: ['E1'] };
+    const review = structuredClone(results.review!);
+    review.mode = 'independent';
+    review.output.verdict = 'supports_action';
+    const project = () =>
+      projectResearch(run, { ...results, review, pin: rules, card: scored })!.card!;
+    scored.delivery_assessment = { ...rental.delivery_assessment, status: 'fully_online' };
+    const allowed = project();
+    expect(allowed.recommendable).toBe(true);
+    for (const status of ['requires_offline', 'unknown'] as const) {
+      scored.delivery_assessment.status = status;
+      const held = project();
+      expect(held.recommendable).toBe(false);
+      expect(held).toMatchObject({
+        score: allowed.score,
+        grade: allowed.grade,
+        dimensions: allowed.dimensions,
+        evidence_level: allowed.evidence_level,
+        numbers: allowed.numbers,
+        score_basis: allowed.score_basis,
+      });
+    }
+  },
+);
+
+it('replays host and editor artifacts written before delivery judgments with their original hash', () => {
+  const { delivery_assessment: omitted, ...oldCandidate } = rental;
+  const { selected_candidate_index, delivery_assessment, ...oldCard } = editor;
+  const hash = (body: unknown) => createHash('sha256').update(JSON.stringify(body)).digest('hex');
+  for (const artifact of [
+    { role: 'host', output: { ...host, candidates: [oldCandidate] } },
+    { role: 'editor', output: oldCard },
+  ] as const) {
+    const event = {
+      attempt_id: 'old',
+      outcome: 'completed',
+      tick: 1,
+      artifact,
+      content_hash: hash(artifact),
+    };
+    const original = JSON.stringify(event);
+    const stored = readSettlement(2, event);
+    expect(stored.artifact).toEqual(artifact);
+    expect(hash(stored.artifact)).toBe(event.content_hash);
+    expect(JSON.stringify(event)).toBe(original);
+    expect(roleArtifactSchema.safeParse(artifact).success).toBe(false);
+  }
+});
 it('accepts only the fixed description paired with each backend failure kind', () => {
   for (const detail of ['PRIVATE-SERVER-TEXT', '认证失败'])
     expect(attemptFailureSchema.safeParse({ kind: 'timeout', detail }).success).toBe(false);

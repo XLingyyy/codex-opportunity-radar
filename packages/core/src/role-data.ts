@@ -1,7 +1,8 @@
 import {
-  type Artifact,
-  type EditorCard,
-  type HostOutput,
+  deliveryModeFor,
+  type SettledArtifact,
+  type StoredEditorCard,
+  type StoredHostOutput,
   type ReviewerOutput,
   type LaunchResearchD1,
   type LaunchEconomicsD2,
@@ -11,22 +12,23 @@ import {
 } from '@radar/contracts';
 import { scoreOpportunity } from './scoring.js';
 import { computeMetrics } from './metrics.js';
+import { deliveryCandidates, projectDeliveryBoundary } from './delivery.js';
 export interface Results {
   blockedPages?: Map<string, string[]>;
   gapSources?: Map<number, { attempt_id: string; evidence_refs: string[] }>;
   pin?: { rules: Rules; rules_version: string };
   snapshot?: { id: string; at: string };
-  host?: { output: HostOutput; result: string };
+  host?: { output: StoredHostOutput; result: string };
   review?: { output: ReviewerOutput; at: string; mode: 'ordinary' | 'independent' };
   revealed?: boolean;
-  card?: EditorCard;
+  card?: StoredEditorCard;
   d1?: LaunchResearchD1;
   d2?: LaunchEconomicsD2;
   chainEconomics?: boolean;
 }
 export function register(
   results: Results,
-  artifact: Artifact,
+  artifact: SettledArtifact,
   result: string,
   at: string,
   mode: 'ordinary' | 'independent',
@@ -60,7 +62,7 @@ export function registeredClaims(host?: Results['host']) {
     claim_id: host!.result + '-' + c.local_id,
   }));
 }
-export function questions(card?: EditorCard) {
+export function questions(card?: StoredEditorCard) {
   return [
     ...(card?.raw_materials ?? []).map((m, i) => ({
       question_id: 'Q-M' + (i + 1),
@@ -106,7 +108,7 @@ export function scopedLaunchIds(
     }
   }
   if (results.card) {
-    const { trend, compliant_variants, ...launchInputs } = results.card;
+    const { trend, compliant_variants, delivery_assessment, ...launchInputs } = results.card;
     walkObjects(launchInputs, collect);
   }
   if (variant === 'd2') walkObjects(results.d1, collect);
@@ -155,9 +157,13 @@ export function projectResearch(run: Run, r: Results): Research | null {
   if (!r.snapshot || !r.pin || (!r.review && !r.host)) return null;
   const { rules } = r.pin,
     claims = registeredClaims(r.host),
-    editor = r.card,
     review = r.review;
   const metrics = r.d2 ? computeMetrics(r.d2, r.chainEconomics) : [];
+  const mode = deliveryModeFor(run.config.market);
+  const candidates = deliveryCandidates(mode, r.host?.output.candidates ?? []);
+  const allExcluded = r.revealed && candidates.length > 0 && candidates.every((c) => c.excluded);
+  const editor = allExcluded ? undefined : r.card;
+  const boundary = editor && projectDeliveryBoundary(mode, candidates, editor);
   const vetoItems =
     review && r.revealed
       ? Object.entries(review.output.veto).flatMap(([k, v]) => {
@@ -167,6 +173,32 @@ export function projectResearch(run: Run, r: Results): Research | null {
             : [];
         })
       : [];
+  const level = editor?.evidence_level ?? review?.output.evidence_level;
+  const compliance = {
+    compliance_veto: vetoItems.length
+      ? {
+          message:
+            level && level.level >= 'E2'
+              ? '需求存在，但这个做法被否决。'
+              : '付费需求尚待核实，这个做法被否决。',
+          items: vetoItems,
+        }
+      : null,
+    compliant_variants: [
+      ...(r.host?.output.compliant_variants ?? []),
+      ...(editor?.compliant_variants ?? []),
+    ]
+      .filter((v) => vetoItems.every(({ key }) => v.avoids.includes(key)))
+      .filter(
+        (v, i, all) =>
+          all.findIndex(
+            (other) =>
+              other.offering === v.offering &&
+              other.payer === v.payer &&
+              other.rationale === v.rationale,
+          ) === i,
+      ),
+  };
   const trigger =
     editor?.trend && run.evidence.find((e) => e.evidence_id === editor.trend!.evidence_id);
   const visible = trigger?.published_at_claimed ?? trigger?.received_at;
@@ -206,12 +238,26 @@ export function projectResearch(run: Run, r: Results): Research | null {
           comparison: r.revealed ? compareTopics(claims, review.output) : [],
         }
       : null,
+    ...(allExcluded && {
+      discovery_exclusion: {
+        outcome: 'no_eligible_candidate' as const,
+        blocked: true as const,
+        kind: 'inferred' as const,
+        message: '零推荐：所有候选均超出交付边界。',
+        candidates,
+        ...compliance,
+      },
+    }),
     card: editor
       ? {
           buyer_motives: [
             ...(r.host
               ? [
-                  { role: 'host' as const, candidate: null, motives: r.host.output.buyer_motives },
+                  {
+                    role: 'host' as const,
+                    candidate: null,
+                    motives: r.host.output.buyer_motives,
+                  },
                   ...r.host.output.candidates.map((c) => ({
                     role: 'host' as const,
                     candidate: c.title,
@@ -239,36 +285,21 @@ export function projectResearch(run: Run, r: Results): Research | null {
                   status: 'inferred',
                 }
               : null,
-          compliance_veto: vetoItems.length
-            ? {
-                message:
-                  editor.evidence_level.level >= 'E2'
-                    ? '需求存在，但这个做法被否决。'
-                    : '付费需求尚待核实，这个做法被否决。',
-                items: vetoItems,
-              }
-            : null,
-          compliant_variants: [
-            ...(r.host?.output.compliant_variants ?? []),
-            ...editor.compliant_variants,
-          ]
-            .filter((v) => vetoItems.every(({ key }) => v.avoids.includes(key)))
-            .filter(
-              (v, i, all) =>
-                all.findIndex(
-                  (other) =>
-                    other.offering === v.offering &&
-                    other.payer === v.payer &&
-                    other.rationale === v.rationale,
-                ) === i,
-            ),
-          summary: editor.summary,
+          ...compliance,
+          summary: boundary?.blocked
+            ? (boundary.message + '。' + boundary.assessment.reason + '\n' + editor.summary).slice(
+                0,
+                4096,
+              )
+            : editor.summary,
+          ...(boundary && { delivery_boundary: boundary }),
           ...scoreOpportunity(
             editor,
             rules,
             metrics,
             r.revealed && review?.mode === 'independent' ? review.output : undefined,
           ),
+          ...(boundary?.blocked && { recommendable: false }),
           numbers: editor.numbers,
           signals: editor.timing.signals.map((s) => s.signal),
           next_review: (editor.timing.next_review_condition.trim() || '等待整理').slice(0, 512),

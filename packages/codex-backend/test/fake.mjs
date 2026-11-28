@@ -287,7 +287,7 @@ async function run() {
     await submit({
       idempotency_key: 'synth',
       source_url: 'https://forum.example/synthetic',
-      excerpt: injection,
+      excerpt: scenario === 'stage' ? '模板可在线下载。' + injection : injection,
       locator: '1',
       language: 'en',
       proposed_type: 'unknown',
@@ -333,6 +333,12 @@ async function run() {
       return;
     }
     output = roleFixture(order);
+    if (scenario === 'stage' && order.binding.role === 'editor')
+      output.delivery_assessment = {
+        status: 'fully_online',
+        reason: '买家在线下载模板。',
+        evidence_refs: [order.evidence_ids[0]],
+      };
     if (
       scenario === 'stage' &&
       order.binding.role === 'host' &&

@@ -48,6 +48,7 @@ import { loadRules, loadRelayTemplate, pinRulesForGeneration } from './prompts.j
 import { prepareWorkOrder, type WorkOrder } from './work-order.js';
 import {
   scheduledRun,
+  launchBlockReason,
   recalculationParameters,
   EconomicsError,
   operatingParameters,
@@ -346,6 +347,7 @@ export class Scheduler {
         results,
         rules: results.pin!.rules,
         mode: current.run.config.mode,
+        market: current.run.config.market,
         trend_window: current.run.trend_window,
         evidence: [...allowed].map((id) => snapshotItem(mustGet(state.view.evidence, id))),
       });
@@ -685,18 +687,25 @@ export class Scheduler {
         });
         return true;
       }
-      change(writer, current, 'digesting', 'running', 'digesting');
+      change(
+        writer,
+        current,
+        'digesting',
+        run.research?.discovery_exclusion ? 'skipped' : 'running',
+        'digesting',
+      );
       return true;
     }
     if (run.state === 'digesting' || run.state === 'launch-research') {
-      const vetoed = !!run.research?.card?.compliance_veto;
-      if (run.stages[run.state] === 'running' && (run.state === 'digesting' || !vetoed))
+      const skipLaunch = launchBlockReason(run.research);
+      if (run.stages[run.state] === 'running' && (run.state === 'digesting' || !skipLaunch))
         return this.stage(writer, current, run.state, schedule);
-      if (vetoed && run.stages['launch-research'] !== 'skipped') {
+      if (skipLaunch && run.stages['launch-research'] !== 'skipped') {
         change(writer, current, 'launch-research', 'skipped', run.state);
         return true;
       }
-      const next = run.state === 'digesting' && !vetoed ? 'launch-research' : 'awaiting-decision';
+      const next =
+        run.state === 'digesting' && !skipLaunch ? 'launch-research' : 'awaiting-decision';
       change(writer, current, next, 'running', next);
       return true;
     }

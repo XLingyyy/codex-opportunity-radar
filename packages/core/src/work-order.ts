@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import {
   allowedEditorMetrics,
+  deliveryModeFor,
   formulas,
   roleForStage,
   surferSlice,
-  type Artifact,
+  type SettledArtifact,
   type AttemptPlan,
   type Binding,
   type DiscoveryLens,
+  type DeliveryMode,
   type MarketPreference,
   type Opportunity,
   type ParameterSnapshot,
@@ -22,6 +24,7 @@ import { rolePrompt } from './prompts.js';
 import { questions, registeredClaims, scopedLaunchIds, type Results } from './role-data.js';
 import { economicsInputGuide } from './economics-inputs.js';
 import { operatingParameters } from './workbench.js';
+import { eligibleCandidateIndices } from './delivery.js';
 
 export const workOrderUntrustedFields = Object.freeze([
   'subject',
@@ -51,6 +54,8 @@ export interface WorkOrder extends AttemptPlan {
   trend_window?: ScheduledRun['run']['trend_window'];
   discovery_lens?: DiscoveryLens;
   market?: MarketPreference | null;
+  delivery_mode?: DeliveryMode;
+  eligible_candidate_indices?: number[];
   allowed_metrics?: typeof allowedEditorMetrics;
   previous_validation?: { attempt_id: string; failures: string[] };
   subject?:
@@ -83,7 +88,7 @@ export interface WorkOrder extends AttemptPlan {
   binding: Binding;
   token: string;
   evidence: ReturnType<typeof snapshotItem>[];
-  artifacts: Artifact[];
+  artifacts: SettledArtifact[];
   absent_workers: string[];
   remaining_active_ms: number;
   remaining_run_ms: number;
@@ -194,6 +199,7 @@ export function prepareWorkOrder(
     current.run.config.mode === 'deep_dive'
       ? mustGet(view.opportunities, current.run.config.opportunity_id)
       : null;
+  const delivery_mode = deliveryModeFor(current.run.config.market);
   const order: Omit<WorkOrder, 'token'> = {
     limits,
     ...(role !== 'researcher' && {
@@ -215,7 +221,7 @@ export function prepareWorkOrder(
       ...(evidence.some((e) => e.external_relay) ? ['evidence[*].external_relay'] : []),
       ...(binding.variant === 'd2' ? ['operating_scope'] : []),
     ],
-    ...(binding.variant !== 'd2' && { market: current.run.config.market ?? null }),
+    ...(binding.variant !== 'd2' && { market: current.run.config.market ?? null, delivery_mode }),
     ...(role === 'surfer' && {
       slice: surferSlice(
         current.run.workers.findIndex((w) => w.worker_id === worker),
@@ -228,6 +234,10 @@ export function prepareWorkOrder(
       cost_assumptions: pin.rules.cost_assumptions,
     }),
     ...(role === 'editor' && {
+      eligible_candidate_indices: eligibleCandidateIndices(
+        delivery_mode,
+        results.host?.output.candidates ?? [],
+      ),
       allowed_metrics: allowedEditorMetrics,
       claims: registeredClaims(results.host),
       conflicts: results.host?.output.conflicts.map((x) => ({

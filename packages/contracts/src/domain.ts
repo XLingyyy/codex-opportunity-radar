@@ -336,14 +336,20 @@ const profile = z.strictObject({
   model: label,
   reasoning: reasoningLevel,
 });
+export const deliveryMode = z.enum(['unrestricted', 'online_only']);
+export type DeliveryMode = z.infer<typeof deliveryMode>;
 export const marketPreferenceSchema = z.strictObject({
   region: label.nullable(),
   currency: label.nullable(),
   language: label.nullable(),
   platforms: z.array(label).max(12),
   notes: note.nullable(),
+  delivery_mode: deliveryMode.optional(),
 });
 export type MarketPreference = z.infer<typeof marketPreferenceSchema>;
+export function deliveryModeFor(market: MarketPreference | null | undefined): DeliveryMode {
+  return market?.delivery_mode ?? 'unrestricted';
+}
 const options = {
   market: marketPreferenceSchema.nullable().optional(),
   surfers: positive.max(64),

@@ -73,7 +73,8 @@ export function discoveryOpportunity(view: Projection, topic?: string): Opportun
 }
 export function variantRun(view: Projection, runId: string, index: number) {
   const parent = view.runs.get(runId);
-  const variant = parent?.research?.card?.compliant_variants?.[index];
+  const result = parent?.research?.card ?? parent?.research?.discovery_exclusion;
+  const variant = result?.compliant_variants?.[index];
   if (!parent || !variant || !Number.isSafeInteger(index) || index < 0)
     throw new Error('找不到该运行的合规变体');
   const opportunity = {
@@ -100,7 +101,7 @@ export function variantRun(view: Projection, runId: string, index: number) {
     max_stagnant_rounds,
     max_minutes,
     concurrency,
-    market,
+    market: market ?? null,
   };
   return { opportunity, config };
 }
@@ -138,6 +139,13 @@ export function opportunityDetail(view: Projection, id: string) {
     decisions: view.decisions.get(id) ?? [],
   };
 }
+export function launchBlockReason(research: Run['research']) {
+  if (research?.discovery_exclusion) return research.discovery_exclusion.message;
+  const card = research?.card;
+  if (card?.compliance_veto) return '该做法已被合规审查否决';
+  if (card?.delivery_boundary?.blocked) return card.delivery_boundary.message ?? '交付边界未通过';
+  return null;
+}
 export function decisionError(
   view: Projection,
   opportunity: Opportunity,
@@ -145,17 +153,11 @@ export function decisionError(
 ) {
   if (view.decisions.get(opportunity.opportunity_id)?.at(-1)?.action === action)
     return '已登记为' + decisionLabels[action].action;
-  if (
-    action === 'approve' &&
-    opportunity.latest_run_id &&
-    view.runs.get(opportunity.latest_run_id)?.research?.card?.compliance_veto
-  )
-    return '该做法已被合规审查否决';
-  if (
-    action === 'approve' &&
-    !(opportunity.latest_run_id && view.reachedDecision.has(opportunity.latest_run_id))
-  )
-    return '最近一次运行尚未到达待决策阶段';
+  if (action !== 'approve') return null;
+  const latest = opportunity.latest_run_id;
+  const reason = latest && launchBlockReason(view.runs.get(latest)?.research ?? null);
+  if (reason) return reason;
+  if (!(latest && view.reachedDecision.has(latest))) return '最近一次运行尚未到达待决策阶段';
   return null;
 }
 export function manualTasks(view: Projection, runId?: string): ManualTaskView[] {

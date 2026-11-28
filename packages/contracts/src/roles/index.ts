@@ -127,6 +127,12 @@ export const compliantVariant = object({
   rationale: label,
 });
 const variants = list(compliantVariant, 5);
+export const deliveryAssessment = object({
+  status: z.enum(['fully_online', 'requires_offline', 'unknown']),
+  reason: label,
+  evidence_refs: refs,
+});
+export type DeliveryAssessment = z.infer<typeof deliveryAssessment>;
 export const hostOutputSchema = object({
   claims: list(
     claimSchema.shape.proposed.extend({
@@ -175,6 +181,7 @@ export const hostOutputSchema = object({
       offering: note,
       claims: list(local),
       buyer_motives: motives,
+      delivery_assessment: deliveryAssessment,
     }),
     5,
   ),
@@ -239,6 +246,8 @@ export const allowedEditorMetrics = [
 ];
 export const editorMetrics = allowedEditorMetrics.map(({ metric }) => metric);
 export const editorCardSchema = object({
+  selected_candidate_index: count.max(4).nullable(),
+  delivery_assessment: deliveryAssessment.nullable(),
   compliant_variants: variants,
   trend: object({
     evidence_id: id,

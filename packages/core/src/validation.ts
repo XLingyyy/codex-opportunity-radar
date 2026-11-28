@@ -4,8 +4,10 @@ import {
   roleSchemas,
   reviewTopics,
   editorMetrics,
+  deliveryModeFor,
   formulas,
   type Artifact,
+  type DeliveryAssessment,
   type HostOutput,
   type ReviewerOutput,
   type LaunchEconomicsD2,
@@ -18,6 +20,7 @@ import { inTrendWindow } from './research.js';
 import { numericMentions } from './numeric-text.js';
 import type { Check, ValidationInput } from './validation-context.js';
 import { validateResearch } from './research-validation.js';
+import { eligibleCandidateIndices } from './delivery.js';
 
 function references(a: Artifact, c: ValidationInput, check: Check) {
   const evidence = new Set(c.evidence.map((e) => e.evidence_id)),
@@ -124,16 +127,77 @@ function checkMotives(
     } else check(motive.assumption?.trim(), row + '.assumption', 'inferred requires an assumption');
   }
 }
+const numberInProse =
+  /[\p{N}零〇一二两三四五六七八九十百千万亿半壹贰叁肆伍陆柒捌玖拾佰仟萬億兩]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)\b/iu;
 function checkVariants(variants: HostOutput['compliant_variants'], check: Check) {
   for (const [i, v] of variants.entries())
     for (const key of ['payer', 'offering', 'rationale'] as const)
       check(
-        !/[\p{N}零〇一二两三四五六七八九十百千万亿半壹贰叁肆伍陆柒捌玖拾佰仟萬億兩]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)\b/iu.test(
-          v[key],
-        ),
+        !numberInProse.test(v[key]),
         'compliant_variants[' + i + '].' + key,
         'variant must be number-free',
       );
+}
+function checkDelivery(assessment: DeliveryAssessment, path: string, check: Check) {
+  check(
+    assessment.status === 'unknown' || assessment.evidence_refs.length,
+    path + '.evidence_refs',
+    'delivery inference requires frozen evidence',
+  );
+  check(
+    !numberInProse.test(assessment.reason),
+    path + '.reason',
+    'delivery reason must be qualitative',
+  );
+}
+
+function checkCardDelivery(card: EditorCard, c: ValidationInput, check: Check) {
+  const host = c.results.host;
+  const candidates = host?.output.candidates ?? [];
+  const mode = deliveryModeFor(c.market);
+  const eligible = eligibleCandidateIndices(mode, candidates);
+  const index = card.selected_candidate_index;
+  check(
+    candidates.length ? index !== null && eligible.includes(index) : index === null,
+    'selected_candidate_index',
+    'select an eligible candidate index, or null when none are listed',
+  );
+  const chosen = index === null ? undefined : candidates[index];
+  if (chosen?.delivery_assessment)
+    check(
+      card.delivery_assessment === null,
+      'delivery_assessment',
+      'the selected candidate already has a delivery assessment',
+    );
+  else if (card.delivery_assessment)
+    checkDelivery(card.delivery_assessment, 'delivery_assessment', check);
+  else check(false, 'delivery_assessment', 'assess the main offering or mark it unknown');
+  if (chosen && mode === 'online_only') {
+    const claimIds = chosen.claims.map((local) => host!.result + '-' + local);
+    for (const key of ['payer', 'offering'] as const) {
+      check(
+        card[key].statement === chosen[key],
+        key + '.statement',
+        'must match the selected candidate',
+      );
+      check(
+        card[key].claims.every((id) => claimIds.includes(id)),
+        key + '.claims',
+        'outside the selected candidate',
+      );
+    }
+    const transaction = card.transaction_event;
+    check(
+      transaction.buyer_segment === null || transaction.buyer_segment === chosen.payer,
+      'transaction_event.buyer_segment',
+      'must match the selected payer or be null',
+    );
+    check(
+      transaction.offer === null || transaction.offer === chosen.offering,
+      'transaction_event.offer',
+      'must match the selected offering or be null',
+    );
+  }
 }
 function checkPayment(level: EditorCard['evidence_level'], c: ValidationInput, check: Check) {
   const grade = level.level;
@@ -155,9 +219,11 @@ function structure(a: Artifact, c: ValidationInput, check: Check) {
     case 'host': {
       const h = a.output;
       checkMotives(h.buyer_motives, 'buyer_motives', c, check);
-      h.candidates.forEach((v, i) =>
-        checkMotives(v.buyer_motives, 'candidates[' + i + '].buyer_motives', c, check),
-      );
+      h.candidates.forEach((v, i) => {
+        const path = 'candidates[' + i + ']';
+        checkMotives(v.buyer_motives, path + '.buyer_motives', c, check);
+        checkDelivery(v.delivery_assessment, path + '.delivery_assessment', check);
+      });
       checkVariants(h.compliant_variants, check);
       const seen = new Set<string>();
       for (const claim of h.claims) {
@@ -236,6 +302,7 @@ function structure(a: Artifact, c: ValidationInput, check: Check) {
     case 'editor': {
       const card = a.output,
         r = c.results.review?.output;
+      checkCardDelivery(card, c, check);
       checkPayment(card.evidence_level, c, check);
       checkVariants(card.compliant_variants, check);
       card.compliant_variants.forEach((v, i) => {

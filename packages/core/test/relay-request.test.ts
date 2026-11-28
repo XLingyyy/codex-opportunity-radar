@@ -126,6 +126,25 @@ it('does not assign one blocked article to two distinct reports that only name i
   expect(questions.map((q) => q.suggested_urls)).toEqual([[], []]);
 });
 
+it('keeps the discovery subject when the visible card summary starts with the delivery hold', () => {
+  const { card, results, generate } = scenario();
+  results.card!.summary = card.summary;
+  card.delivery_boundary = {
+    kind: 'inferred',
+    selected_candidate_index: null,
+    candidates: [],
+    outcome: 'needs_evidence',
+    blocked: true,
+    message: '交付待补证',
+    assessment: { status: 'unknown', reason: '取机方式待核实', evidence_refs: [] },
+  };
+  card.summary = '交付待补证。取机方式待核实\n' + results.card!.summary;
+  const request = generate();
+  expect(request.subject).toContain(results.card!.summary);
+  expect(request.subject).not.toContain('交付待补证');
+  expect(request.questions[0]?.origin_ref).toBe('delivery_assessment');
+});
+
 it('keeps different scopes and pages separate and leaves ambiguous and cross-attempt sources empty', () => {
   const { card, results, report, generate } = scenario();
   card.gap = card.cheapest_test = '时薪';

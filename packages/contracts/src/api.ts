@@ -61,6 +61,7 @@ export const evidenceRow = z.strictObject({
 export const gapSchema = z.strictObject({ description: note, worker_id: id, next_action: note });
 import {
   editorCardSchema,
+  deliveryAssessment,
   buyerMotive,
   vetoKeys,
   compliantVariant,
@@ -69,8 +70,45 @@ import {
   launchEconomicsD2Schema,
 } from './roles/index.js';
 const cardFields = editorCardSchema.shape;
+const deliveryCandidates = z
+  .array(
+    z.strictObject({
+      title: label,
+      assessment: deliveryAssessment.nullable(),
+      excluded: z.boolean(),
+    }),
+  )
+  .max(5);
+const deliveryBoundary = z.strictObject({
+  kind: z.literal('inferred'),
+  assessment: deliveryAssessment,
+  selected_candidate_index: cardFields.selected_candidate_index,
+  candidates: deliveryCandidates,
+  outcome: z.enum(['allowed', 'outside_boundary', 'needs_evidence']),
+  blocked: z.boolean(),
+  message: label.nullable(),
+});
+export type DeliveryBoundary = z.infer<typeof deliveryBoundary>;
+const complianceVeto = z
+  .strictObject({
+    message: note,
+    items: z.array(
+      z.strictObject({ key: vetoKeys, rule: note, reason: note.nullable(), basis: refs }),
+    ),
+  })
+  .nullable();
+const discoveryExclusion = z.strictObject({
+  kind: z.literal('inferred'),
+  outcome: z.literal('no_eligible_candidate'),
+  blocked: z.literal(true),
+  message: label,
+  candidates: deliveryCandidates,
+  compliance_veto: complianceVeto,
+  compliant_variants: z.array(compliantVariant),
+});
 export const researchSchema = z
   .strictObject({
+    discovery_exclusion: discoveryExclusion.optional(),
     snapshot_id: id,
     frozen_at: timestamp,
     host_model: label,
@@ -111,6 +149,7 @@ export const researchSchema = z
     card: z
       .strictObject({
         relay_evidence_ids: z.array(id).optional(),
+        delivery_boundary: deliveryBoundary.optional(),
         buyer_motives: z
           .array(
             z.strictObject({
@@ -131,15 +170,7 @@ export const researchSchema = z
           })
           .nullable()
           .optional(),
-        compliance_veto: z
-          .strictObject({
-            message: note,
-            items: z.array(
-              z.strictObject({ key: vetoKeys, rule: note, reason: note.nullable(), basis: refs }),
-            ),
-          })
-          .nullable()
-          .optional(),
+        compliance_veto: complianceVeto.optional(),
         compliant_variants: z.array(compliantVariant).optional(),
         summary: note,
         grade: label,

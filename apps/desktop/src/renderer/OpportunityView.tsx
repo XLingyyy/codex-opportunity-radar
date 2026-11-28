@@ -23,7 +23,7 @@ import { Chip, Dialog, Empty, Notice } from './ui';
 import { OverviewTab } from './tabs/Overview';
 import { SurfTab } from './tabs/Surf';
 import { RoundtableTab, ReviewPanel } from './tabs/Roundtable';
-import { CardTab } from './tabs/Card';
+import { CardTab, approvalBlock } from './tabs/Card';
 import { LaunchTab, LogTab } from './tabs/Simple';
 import { RelayTab } from './tabs/Relay';
 
@@ -160,8 +160,8 @@ export function OpportunityView({
   // Approval follows the opportunity's latest run, whichever run is being viewed.
   const latestRun = detail.runs.find((r) => r.run_id === opportunity.latest_run_id);
   const decisionStage = latestRun?.stages['awaiting-decision'];
-  const vetoed = !!latestRun?.research?.card?.compliance_veto;
-  const canApprove = (decisionStage === 'running' || decisionStage === 'completed') && !vetoed;
+  const blockReason = approvalBlock(latestRun?.research);
+  const canApprove = (decisionStage === 'running' || decisionStage === 'completed') && !blockReason;
   const latestDecision = detail.decisions.at(-1);
 
   return (
@@ -182,9 +182,7 @@ export function OpportunityView({
                   current
                     ? `已登记为${decisionLabels[action].action}`
                     : blocked
-                      ? vetoed
-                        ? '这个做法被合规否决，不能批准试验'
-                        : '最近一次运行走到“决策”阶段后才能批准'
+                      ? (blockReason ?? '最近一次运行走到“决策”阶段后才能批准')
                       : undefined
                 }
                 onClick={() => setDecision(action)}

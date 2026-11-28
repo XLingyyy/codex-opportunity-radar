@@ -3,6 +3,7 @@ import { createMockApi, defaultConfig, playbackRunId, workbenchRunId } from '@ra
 import type { Envelope } from '@radar/contracts';
 
 import {
+  deliveryModeFor,
   relayRequestViewSchema,
   relayPreviewSchema,
   runSchema,
@@ -143,7 +144,7 @@ afterEach(() => vi.useRealTimers());
 it('serves detached opportunity, run, capability, research and task views for UI 01–07', async () => {
   const api = createMockApi();
   const list = await api.listOpportunities();
-  expect(list).toHaveLength(7);
+  expect(list).toHaveLength(8);
   const detail = await api.getOpportunity(list[0]!.opportunity_id);
   expect(detail?.runs[0]?.research?.review?.revealed).toBe(true);
   expect(detail?.opportunity.short_code).toBe('OR-7F3A');
@@ -272,6 +273,7 @@ it('isolates market defaults by workspace and snapshots omitted, explicit and nu
   await api.setMarketPreference(preference);
   const inherited = await api.createRun(config);
   expect(inherited.config.market).toEqual(preference);
+  expect(deliveryModeFor(inherited.config.market)).toBe('unrestricted');
   expect((await api.createRun({ ...config, market: null })).config.market).toBeNull();
   const override = { ...preference, platforms: [] };
   expect((await api.createRun({ ...config, market: override })).config.market).toEqual(override);
@@ -279,6 +281,7 @@ it('isolates market defaults by workspace and snapshots omitted, explicit and nu
   expect(await api.getMarketPreference()).toBeNull();
   await api.openWorkspace({ kind: 'recent', workspace_id: first.workspace_id });
   expect(await api.getMarketPreference()).toEqual(preference);
+  expect(deliveryModeFor(await api.getMarketPreference())).toBe('unrestricted');
   expect(await api.setMarketPreference(null)).toBeNull();
   expect(await api.getMarketPreference()).toBeNull();
   expect((await api.getRun(inherited.run_id))?.config.market).toEqual(preference);
@@ -368,4 +371,82 @@ it('starts a separate deep dive from the unverified variant on a vetoed card', a
     (await api.getOpportunity(child.config.opportunity_id!))?.opportunity.variant_hypothesis,
   ).toEqual(card.compliant_variants![0]);
   expect(await api.getRun(parent.run_id)).toEqual(parent);
+});
+
+it('exposes the blocked rental and preserves its boundary when a relay runs under new workspace defaults', async () => {
+  vi.useFakeTimers();
+  const api = createMockApi(30);
+  const parent = runSchema.parse(await api.getRun('RUN-T13'));
+  const id = parent.config.opportunity_id!;
+  const decision = { action: 'approve' as const, opportunity_id: id };
+  const detail = (await api.getOpportunity(id))!;
+  expect(detail.runs[0]).toEqual(parent);
+  expect(detail.opportunity).toMatchObject({ short_code: 'OR-6E13', status: '超出交付边界' });
+  expect(parent).toMatchObject({
+    config: { market: { delivery_mode: 'online_only' } },
+    state: 'awaiting-decision',
+    stages: { 'launch-research': 'skipped' },
+    research: {
+      card: {
+        compliance_veto: null,
+        recommendable: false,
+        launch_plan: null,
+        delivery_boundary: {
+          kind: 'inferred',
+          blocked: true,
+          outcome: 'outside_boundary',
+          assessment: {
+            status: 'requires_offline',
+            reason: '需要当面交机和还机。',
+            evidence_refs: [parent.evidence[0]!.evidence_id],
+          },
+        },
+      },
+    },
+  });
+  expect(parent.evidence[0]!.title).toContain('当面交机');
+  await expect(api.recordDecision(decision)).rejects.toThrow('超出交付边界');
+  await api.setMarketPreference({ ...parent.config.market!, delivery_mode: 'unrestricted' });
+  const req = await api.generateRelayRequest(parent.run_id);
+  const preview = await api.previewRelayImport(
+    req.request_id,
+    JSON.stringify({
+      format_version: 1,
+      request_id: req.request_id,
+      answers: req.questions.map((q, i) =>
+        i
+          ? { question_id: q.question_id, status: 'not_found', reason: '未见说明' }
+          : {
+              question_id: q.question_id,
+              status: 'found',
+              observations: [
+                {
+                  source_url: 'https://shop.example/rental',
+                  locator: '租赁介绍',
+                  excerpt: '挂牌出租长焦手机',
+                  proposed_type: 'seller_offer',
+                  observed_at: parent.started_at,
+                  published_at: null,
+                },
+              ],
+            },
+      ),
+    }),
+  );
+  if (!preview.ok) throw new Error(JSON.stringify(preview.errors));
+  const child = await api.confirmRelayImport(req.request_id, preview.preview_id, [
+    preview.observations[0]!.row_id,
+  ]);
+  expect(child.config.market).toEqual(parent.config.market);
+  await vi.advanceTimersByTimeAsync(31);
+  expect(await api.getRun(child.run_id)).toMatchObject({
+    state: 'awaiting-decision',
+    stages: { 'launch-research': 'skipped' },
+    research: {
+      card: { delivery_boundary: { outcome: 'needs_evidence', blocked: true }, launch_plan: null },
+    },
+  });
+  await expect(api.recordDecision(decision)).rejects.toThrow('交付待补证');
+  await api.recordDecision({ ...decision, action: 'pause' });
+  expect((await api.getOpportunity(id))!.opportunity.status).toBe('已暂停');
 });

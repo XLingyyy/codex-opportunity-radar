@@ -97,7 +97,7 @@ export function pinnedCandidate(input: string, rules: Rules): Candidate | undefi
 }
 
 export function economicsInputGuide(
-  card: EditorCard | undefined,
+  card: Pick<EditorCard, 'numbers'> | undefined,
   evidence: { evidence_id: string; excerpt: string }[],
   rules: Rules,
   params: OperatingParameter[] = [],

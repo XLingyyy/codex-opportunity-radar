@@ -131,10 +131,18 @@ const historicalHost = hostOutputSchema.extend({
   buyer_motives: migratedMotives,
   compliant_variants: hostOutputSchema.shape.compliant_variants.default([]),
   candidates: z
-    .array(hostOutputSchema.shape.candidates.element.extend({ buyer_motives: migratedMotives }))
+    .array(
+      hostOutputSchema.shape.candidates.element.extend({
+        buyer_motives: migratedMotives,
+        delivery_assessment:
+          hostOutputSchema.shape.candidates.element.shape.delivery_assessment.optional(),
+      }),
+    )
     .max(5),
 });
 const historicalEditor = editorCardSchema.extend({
+  selected_candidate_index: editorCardSchema.shape.selected_candidate_index.optional(),
+  delivery_assessment: editorCardSchema.shape.delivery_assessment.optional(),
   trend: editorCardSchema.shape.trend.default(null),
   compliant_variants: editorCardSchema.shape.compliant_variants.default([]),
 });
@@ -162,9 +170,12 @@ export function readSettlement(version: number, body: unknown) {
   if (version === 2) {
     const result = scheduleEvents.AttemptSettled.safeParse(body);
     if (result.success) return result.data;
-    // Old completed reviews predate the required assumptions field.
+    // Earlier settlements predate required fields on host, reviewer and editor output.
     return historicalReviewSettlement.parse(body);
   }
   throw new Error('Unsupported settlement version');
 }
 export type AttemptOutcome = z.infer<typeof attemptOutcome>;
+export type StoredHostOutput = z.infer<typeof historicalHost>;
+export type StoredEditorCard = z.infer<typeof historicalEditor>;
+export type SettledArtifact = NonNullable<ReturnType<typeof readSettlement>['artifact']>;

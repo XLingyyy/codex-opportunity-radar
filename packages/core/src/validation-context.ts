@@ -29,6 +29,7 @@ export interface ValidationInput {
   user_params?: OperatingParameter[];
   hasOperatingScope?: boolean;
   trend_window?: Run['trend_window'];
+  market?: Run['config']['market'];
   results: Results;
   rules: Rules;
   mode: 'deep_dive' | 'discovery';

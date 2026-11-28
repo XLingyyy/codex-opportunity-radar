@@ -12,6 +12,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   Scheduler,
+  decisionError,
   prepareRun,
   followProjection,
   listRelayRequests,
@@ -123,6 +124,10 @@ function finish(
 ) {
   launcher.live.delete(order.binding.attempt_id);
   scheduler.settle('ws', order.binding.attempt_id, outcome, roleFixture(order));
+}
+function settleOutput(order: WorkOrder, output: unknown) {
+  launcher.live.delete(order.binding.attempt_id);
+  scheduler.settle('ws', order.binding.attempt_id, 'completed', output);
 }
 function drain() {
   for (let step = 0; jobs().length; step++) {
@@ -687,6 +692,11 @@ it('freezes distinct page excerpts in commit order and grants D1 only cited evid
 
   const card = roleSchemas.editor.parse(roleFixture(editor));
   card.raw_materials[0]!.evidence_refs = [statusId];
+  card.delivery_assessment = {
+    status: 'fully_online',
+    reason: '可传送工程文件',
+    evidence_refs: [deliveryId],
+  };
   launcher.live.delete(editor.binding.attempt_id);
   scheduler.settle('ws', editor.binding.attempt_id, 'completed', card);
   const d1 = jobs()[0]!;
@@ -1396,6 +1406,7 @@ it.each(['full', 'six-field'] as const)(
     });
     openLegacy(prefix);
     const [host, reviewer] = jobs() as [WorkOrder, WorkOrder];
+    expect([host.delivery_mode, reviewer.delivery_mode]).toEqual(['unrestricted', 'unrestricted']);
     expect(host.evidence_ids).toEqual([submitted.event_id]);
     expect(reviewer.evidence_ids).toEqual(host.evidence_ids);
     expect(() => writer.submit(reviewer.token, 'read_evidence', { id: extra.event_id })).toThrow(
@@ -1442,6 +1453,8 @@ it('replays settled v1 D2 output, failed attempts, scores and decisions without 
   const run = events('RunScheduled')[0]!.stream_id;
   const view = applyEvents(emptySchedule(), writer.readFrom(1)).view;
   const state = scheduler.inspect('ws', run).run;
+  expect(state.research?.card).not.toHaveProperty('delivery_boundary');
+  expect(state.research).not.toHaveProperty('discovery_exclusion');
   expect(state).toMatchObject({
     state: 'completed',
     stages: { 'launch-research': 'completed', 'awaiting-decision': 'completed' },
@@ -1721,10 +1734,6 @@ it.each(vetoKeys.options)(
       proposed_type: 'platform_sales',
       platform_counter: { kind: 'units_sold', display: '已售 86 件' },
     });
-    function settle(order: WorkOrder, output: unknown) {
-      launcher.live.delete(order.binding.attempt_id);
-      scheduler.settle('ws', order.binding.attempt_id, 'completed', output);
-    }
     const report = roleSchemas.surfer.parse(roleFixture(surfer));
     report.queries.push({
       text: '近期发布',
@@ -1733,7 +1742,7 @@ it.each(vetoKeys.options)(
       result: 'evidence_submitted',
       evidence_ids: [trend],
     });
-    settle(surfer, report);
+    settleOutput(surfer, report);
     const host = jobs()[0]!;
     const h = roleSchemas.host.parse(roleFixture(host));
     const motive = {
@@ -1746,13 +1755,14 @@ it.each(vetoKeys.options)(
     h.candidates = [
       {
         title: 'HOST-CANDIDATE',
+        delivery_assessment: { status: 'unknown', reason: '需核实交付流程', evidence_refs: [] },
         payer: '玩家',
         offering: '录屏',
         claims: ['C1'],
         buyer_motives: [motive],
       },
     ];
-    settle(host, h);
+    settleOutput(host, h);
     const reviewer = jobs()[0]!;
     expect(reviewer.binding.role).toBe('reviewer');
     expect(reviewer.artifacts).toEqual([]);
@@ -1763,9 +1773,11 @@ it.each(vetoKeys.options)(
     r.evidence_level = { level: 'E2', basis: [sales], note: '平台展示、未独立核实' };
     r.veto[key] = { result: 'fail', basis: [buyer], note: '合成审查理由' };
     r.buyer_motives = [{ ...motive, status: 'inferred', assumption: '假设留言者想节省准备时间' }];
-    settle(reviewer, r);
+    settleOutput(reviewer, r);
     const editor = jobs()[0]!;
     const card = roleSchemas.editor.parse(roleFixture(editor));
+    card.selected_candidate_index = 0;
+    card.delivery_assessment = null;
     card.veto = r.veto;
     card.evidence_level = { level: 'E2', basis: [sales] };
     card.trend = { evidence_id: trend, window_status: 'unknown' };
@@ -1778,7 +1790,7 @@ it.each(vetoKeys.options)(
         rationale: '自行撰写攻略。',
       },
     ];
-    settle(editor, card);
+    settleOutput(editor, card);
     for (const order of [surfer, host, reviewer, editor]) {
       expect(order.discovery_lens).toBe('trend');
       expect(order.trend_window).toEqual(plan.run.trend_window);
@@ -1813,5 +1825,232 @@ it.each(vetoKeys.options)(
     restart();
     expect(scheduler.inspect('ws', runId).run).toEqual(current);
     expect(jobs()).toEqual([]);
+  },
+);
+
+const onlineMarket = {
+  delivery_mode: 'online_only' as const,
+  region: null,
+  currency: null,
+  language: null,
+  platforms: [],
+  notes: null,
+};
+it.each([
+  ['online_only', 'requires_offline', 'outside_boundary', '需要当面归还手机'],
+  ['unrestricted', 'requires_offline', 'allowed', '需要当面归还手机'],
+  ['online_only', 'unknown', 'needs_evidence', '交付流程缺少公开说明'],
+  ['unrestricted', 'unknown', 'allowed', '交付流程缺少公开说明'],
+  ['online_only', 'fully_online', 'allowed', '买家通过网络下载文件'],
+] as const)(
+  'gates a deep dive with %s and %s before issuing D1',
+  (mode, status, outcome, reason) => {
+    const view = followProjection(writer);
+    const opportunity = prepareRun(view(), config()).opportunity!;
+    const runId = scheduler.start(
+      'ws',
+      {
+        ...defaultConfig(),
+        mode: 'deep_dive',
+        opportunity_id: opportunity.opportunity_id,
+        surfers: 1,
+        targets: config().targets,
+        market: { ...onlineMarket, delivery_mode: mode },
+      },
+      {},
+      opportunity,
+    );
+    const surfer = jobs()[0]!;
+    const ref = submit(surfer, proposal.source_url, { excerpt: reason }).evidence_id;
+    finish(surfer);
+    for (const order of jobs()) finish(order);
+    const editor = jobs()[0]!;
+    const card = roleSchemas.editor.parse(roleFixture(editor));
+    card.delivery_assessment = { status, reason, evidence_refs: status === 'unknown' ? [] : [ref] };
+    settleOutput(editor, card);
+    const blocked = outcome !== 'allowed';
+    expect(jobs().map((o) => o.binding.variant)).toEqual(blocked ? [] : ['d1']);
+    drain();
+    const run = view().runs.get(runId)!;
+    expect(run.state).toBe('awaiting-decision');
+    expect(run.stages['launch-research']).toBe(blocked ? 'skipped' : 'completed');
+    expect(run.research?.card).toMatchObject({
+      compliance_veto: null,
+      evidence_level: card.evidence_level,
+      delivery_boundary: {
+        kind: 'inferred',
+        selected_candidate_index: null,
+        assessment: card.delivery_assessment,
+        outcome,
+        blocked,
+      },
+    });
+    const item = view().opportunities.get(opportunity.opportunity_id)!;
+    if (blocked) {
+      expect(run.research!.card!.summary).toContain(reason);
+      expect(run.research!.card!.recommendable).toBe(false);
+      expect(item.status).toBe(status === 'unknown' ? '交付待补证' : '超出交付边界');
+      expect(decisionError(view(), item, 'approve')).toBe(item.status);
+      expect(decisionError(view(), item, 'pause')).toBeNull();
+      if (status === 'unknown')
+        expect(relayIntake().generate(runId).questions[0]?.origin_ref).toBe('delivery_assessment');
+    } else expect(decisionError(view(), item, 'approve')).toBeNull();
+    for (const order of launcher.history) {
+      expect(order.delivery_mode).toBe(mode);
+      expect(order.untrusted_fields).not.toContain('delivery_mode');
+    }
+    restart();
+    expect(scheduler.inspect('ws', runId).run).toEqual(run);
+  },
+);
+
+it.each(['mixed', 'all_offline'] as const)(
+  'filters %s discovery candidates before selecting a main offering',
+  (scenario) => {
+    const view = followProjection(writer);
+    const prepared = prepareRun(view(), { ...config(), market: onlineMarket, concurrency: 1 });
+    const item = prepared.opportunity!;
+    const runId = scheduler.start('ws', prepared.config, {}, item);
+    const surfer = jobs()[0]!;
+    const ref = submit(surfer, proposal.source_url, {
+      excerpt: '须当面交还手机。攻略可在线下载。',
+    }).evidence_id;
+    finish(surfer);
+    const host = jobs()[0]!;
+    const output = roleSchemas.host.parse(roleFixture(host));
+    const offline = {
+      title: '手机短租',
+      payer: '现场观众',
+      offering: '租借手机',
+      claims: ['C1'],
+      buyer_motives: [],
+      delivery_assessment: {
+        status: 'requires_offline' as const,
+        reason: '须当面交还手机',
+        evidence_refs: [ref],
+      },
+    };
+    const online = {
+      ...offline,
+      title: '观演攻略',
+      offering: '下载攻略',
+      delivery_assessment: {
+        status: 'fully_online' as const,
+        reason: '攻略可在线下载',
+        evidence_refs: [ref],
+      },
+    };
+    output.candidates =
+      scenario === 'mixed'
+        ? [
+            offline,
+            online,
+            {
+              ...offline,
+              title: '未明确的服务',
+              delivery_assessment: { status: 'unknown', reason: '未见交付说明', evidence_refs: [] },
+            },
+          ]
+        : [offline, { ...offline, title: '现场归还相机', offering: '短租相机' }];
+    if (scenario === 'all_offline')
+      output.compliant_variants = [
+        {
+          status: 'unverified',
+          payer: online.payer,
+          offering: online.offering,
+          avoids: ['ip'],
+          rationale: '自行编写攻略',
+        },
+        {
+          status: 'unverified',
+          payer: online.payer,
+          offering: '现场咨询',
+          avoids: ['privacy'],
+          rationale: '避免收集身份信息',
+        },
+      ];
+    settleOutput(host, output);
+    const reviewer = jobs()[0]!;
+    expect(reviewer.artifacts).toEqual([]);
+    expect(reviewer).not.toHaveProperty('eligible_candidate_indices');
+    if (scenario === 'all_offline') {
+      const review = roleSchemas.reviewer.parse(roleFixture(reviewer));
+      review.veto.ip = { result: 'fail', basis: [ref], note: '需取得授权' };
+      settleOutput(reviewer, review);
+    } else {
+      finish(reviewer);
+    }
+    if (scenario === 'mixed') {
+      const editor = jobs()[0]!;
+      expect(editor.eligible_candidate_indices).toEqual([1]);
+      const card = roleSchemas.editor.parse(roleFixture(editor));
+      card.selected_candidate_index = 0;
+      card.delivery_assessment = null;
+      card.payer.statement = offline.payer;
+      card.offering.statement = offline.offering;
+      expect(
+        invalid(editor, card).checks.some((c) => c.detail.includes('selected_candidate_index')),
+      ).toBe(true);
+      const retry = jobs()[0]!;
+      expect(retry.eligible_candidate_indices).toEqual([1]);
+      card.selected_candidate_index = 1;
+      card.offering.statement = online.offering;
+      settleOutput(retry, card);
+      expect(jobs()[0]!.binding.variant).toBe('d1');
+      drain();
+      const stored = view().runs.get(runId)!.research!.card!;
+      expect(stored.offering?.statement).toBe(online.offering);
+      expect(stored.delivery_boundary).toMatchObject({
+        outcome: 'allowed',
+        selected_candidate_index: 1,
+        assessment: online.delivery_assessment,
+        candidates: [{ excluded: true }, { excluded: false }, { excluded: false }],
+      });
+      expect(relayIntake().generate(runId).subject).toContain(online.title);
+    } else {
+      expect(launcher.history.map((o) => o.binding.role)).toEqual(['surfer', 'host', 'reviewer']);
+      const run = view().runs.get(runId)!;
+      expect(run).toMatchObject({
+        state: 'awaiting-decision',
+        stages: { digesting: 'skipped', 'launch-research': 'skipped' },
+        research: {
+          card: null,
+          discovery_exclusion: {
+            outcome: 'no_eligible_candidate',
+            blocked: true,
+            kind: 'inferred',
+            compliance_veto: { items: [{ key: 'ip' }] },
+            candidates: output.candidates.map((c) => ({
+              title: c.title,
+              assessment: c.delivery_assessment,
+              excluded: true,
+            })),
+          },
+        },
+      });
+      const message = run.research!.discovery_exclusion!.message;
+      expect(message).toContain('零推荐');
+      const opportunity = view().opportunities.get(item.opportunity_id)!;
+      expect(opportunity.status).toBe(message);
+      expect(decisionError(view(), opportunity, 'approve')).toBe(message);
+      expect(run.research!.discovery_exclusion!.compliant_variants).toEqual([
+        output.compliant_variants[0],
+      ]);
+      expect(prepareRun(view(), { runId, index: 0 }).config.market).toEqual(onlineMarket);
+      const timeline = writer.readFrom(1);
+      // Resume after reveal and after each skipped stage, before the decision event.
+      const reveal = timeline.findIndex((e) => e.event_type === 'ReviewRevealed');
+      for (let end = reveal + 1; end < timeline.length; end++) {
+        openLegacy(timeline.slice(0, end));
+        expect(scheduler.inspect('ws', runId).run.research).toEqual(run.research);
+        expect(scheduler.inspect('ws', runId).run.state).toBe('awaiting-decision');
+        expect(
+          events('StageChanged').filter(
+            (e) => (e.payload as { status: string }).status === 'skipped',
+          ),
+        ).toHaveLength(2);
+        expect(jobs()).toEqual([]);
+      }
+    }
   },
 );

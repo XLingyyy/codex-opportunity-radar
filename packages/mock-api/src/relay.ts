@@ -8,6 +8,7 @@ import {
 } from '@radar/contracts';
 import {
   prepareRelayRun,
+  launchBlockReason,
   snapshotItem,
   supportsPaymentLevel,
   type Projection,
@@ -135,6 +136,10 @@ export function finishMockRelay(view: Projection, run: Run, emit: Emit) {
           : artifact.role === 'editor'
             ? 'digesting'
             : 'launch-research';
+    if (stage === 'launch-research' && launchBlockReason(run.research)) {
+      emit(run.run_id, 'StageChanged', { stage_id: stage, status: 'skipped', state: 'digesting' });
+      break;
+    }
     if (stage === 'digesting' || stage === 'launch-research')
       emit(run.run_id, 'StageChanged', { stage_id: stage, status: 'running', state: stage });
     const result = settle(

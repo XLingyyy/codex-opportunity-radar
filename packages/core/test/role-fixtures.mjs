@@ -71,6 +71,8 @@ export function roleFixture(order) {
     };
   if (role === 'editor')
     return {
+      selected_candidate_index: null,
+      delivery_assessment: { status: 'unknown', reason: '缺少交付流程依据', evidence_refs: [] },
       compliant_variants: [],
       trend: null,
       summary: '证据不足，暂不能判断',

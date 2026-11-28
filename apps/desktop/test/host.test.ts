@@ -12,7 +12,7 @@ import { resolve, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createMockApi, defaultConfig, fixtureEvents } from '@radar/mock-api';
 import { createHash } from 'node:crypto';
-import { eventPayloads, newRun } from '@radar/contracts';
+import { deliveryModeFor, eventPayloads, newRun } from '@radar/contracts';
 import { WorkspaceWriter, loadRules, pinRulesForGeneration } from '@radar/core';
 import { BackendError, capabilityGates } from '@radar/codex-backend';
 import { binding } from '../../../packages/gateway/test/support.js';
@@ -26,6 +26,14 @@ let base: string,
 const external = vi.fn(async () => {}),
   log = vi.fn();
 const dialog = { kind: 'dialog' } as const;
+const onlineMarket = {
+  region: '合成地区',
+  currency: null,
+  language: null,
+  platforms: ['合成平台'],
+  notes: null,
+  delivery_mode: 'online_only' as const,
+};
 const config = {
   ...defaultConfig(),
   mode: 'discovery' as const,
@@ -193,52 +201,68 @@ it('gates creation, links discovery, enforces global slots and isolates live sub
   await host.recordDecision({ opportunity_id: item!.opportunity_id, action: 'pause' });
   expect(listener).not.toHaveBeenCalled();
 });
-it('creates a variant and its deep dive atomically through the gated desktop API', async () => {
-  const mock = createMockApi();
-  const parent = (await mock.getRun('RUN-T11'))!;
-  const parentOpportunity = (await mock.getOpportunity(parent.config.opportunity_id!))!.opportunity;
-  const writer = WorkspaceWriter.open(path!);
-  writer.append({
-    event_type: 'OpportunityRegistered',
-    stream_id: parentOpportunity.opportunity_id,
-    payload: parentOpportunity,
-    idempotency_key: 'parent',
-  });
-  writer.append({
-    event_type: 'RunCreated',
-    stream_id: parent.run_id,
-    payload: parent,
-    idempotency_key: 'run',
-  });
-  writer.close();
-  await host.openWorkspace(dialog);
-  await expect(host.createVariantRun(parent.run_id, 0)).rejects.toThrow('完成检查');
-  report.checks.forEach((c) => {
-    c.result = 'pass';
-  });
-  report.enabled = capabilityGates(report.checks);
-  await expect(host.createVariantRun(parent.run_id, 1)).rejects.toThrow();
-  expect(await host.listOpportunities()).toHaveLength(1);
-  const child = await host.createVariantRun(parent.run_id, 0);
-  expect(child).toMatchObject({ config: { mode: 'deep_dive' }, research: null, evidence: [] });
-  expect(start).toHaveBeenCalledWith(
-    expect.objectContaining({
-      binding: expect.objectContaining({ run_id: child.run_id }),
-      subject: expect.objectContaining({
-        variant_hypothesis: parent.research!.card!.compliant_variants![0],
+it.each(['online_only', 'legacy'] as const)(
+  'creates a gated variant with the parent delivery preference (%s)',
+  async (mode) => {
+    const mock = createMockApi();
+    const parent = (await mock.getRun('RUN-T11'))!;
+    if (mode === 'online_only') parent.config.market = onlineMarket;
+    else delete parent.config.market;
+    const parentOpportunity = (await mock.getOpportunity(parent.config.opportunity_id!))!
+      .opportunity;
+    const writer = WorkspaceWriter.open(path!);
+    writer.append({
+      event_type: 'OpportunityRegistered',
+      stream_id: parentOpportunity.opportunity_id,
+      payload: parentOpportunity,
+      idempotency_key: 'parent',
+    });
+    writer.append({
+      event_type: 'RunCreated',
+      stream_id: parent.run_id,
+      payload: parent,
+      idempotency_key: 'run',
+    });
+    writer.close();
+    await host.openWorkspace(dialog);
+    await host.setMarketPreference({
+      ...onlineMarket,
+      delivery_mode: mode === 'legacy' ? 'online_only' : 'unrestricted',
+    });
+    await expect(host.createVariantRun(parent.run_id, 0)).rejects.toThrow('完成检查');
+    report.checks.forEach((c) => {
+      c.result = 'pass';
+    });
+    report.enabled = capabilityGates(report.checks);
+    await expect(host.createVariantRun(parent.run_id, 1)).rejects.toThrow();
+    expect(await host.listOpportunities()).toHaveLength(1);
+    const child = await host.createVariantRun(parent.run_id, 0);
+    expect(deliveryModeFor(child.config.market)).toBe(mode === 'legacy' ? 'unrestricted' : mode);
+    expect(child).toMatchObject({ config: { mode: 'deep_dive' }, research: null, evidence: [] });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        binding: expect.objectContaining({ run_id: child.run_id }),
+        delivery_mode: mode === 'legacy' ? 'unrestricted' : mode,
+        subject: expect.objectContaining({
+          variant_hypothesis: parent.research!.card!.compliant_variants![0],
+        }),
+        evidence: [],
+        artifacts: [],
       }),
-      evidence: [],
-      artifacts: [],
-    }),
-  );
-  expect(
-    (await host.getOpportunity(parentOpportunity.opportunity_id))?.opportunity.latest_run_id,
-  ).toBe(parent.run_id);
-});
+    );
+    expect(
+      (await host.getOpportunity(parentOpportunity.opportunity_id))?.opportunity.latest_run_id,
+    ).toBe(parent.run_id);
+  },
+);
 it('gates relay confirmation, binds a detached preview to its session and starts exactly one child', async () => {
   const writer = WorkspaceWriter.open(path!);
   const item = (await createMockApi().listOpportunities())[0]!;
-  const seed = newRun('relay-parent', defaultConfig(), item.updated_at);
+  const seed = newRun(
+    'relay-parent',
+    { ...defaultConfig(), market: onlineMarket },
+    item.updated_at,
+  );
   const legacy = loadRules(undefined, 'legacy').rules;
   legacy.rules_version = 'retained-workspace';
   legacy.max_ai_evidence_level = 'E1';
@@ -269,6 +293,7 @@ it('gates relay confirmation, binds a detached preview to its session and starts
   writer.close();
   await host.openWorkspace(dialog);
   const req = await host.generateRelayRequest(seed.run_id);
+  await host.setMarketPreference({ ...onlineMarket, delivery_mode: 'unrestricted' });
   const input = JSON.stringify({
     format_version: 1,
     request_id: req.request_id,
@@ -320,12 +345,14 @@ it('gates relay confirmation, binds a detached preview to its session and starts
   const [child] = (await host.getOpportunity(item.opportunity_id))!.runs;
   expect(child).toMatchObject({
     state: 'roundtable',
+    config: { market: onlineMarket },
     relay: { request_id: req.request_id, source_run_id: seed.run_id },
   });
   expect(start).toHaveBeenCalledTimes(2);
   expect(start).toHaveBeenCalledWith(
     expect.objectContaining({
       rules_version: inherited.rules_version,
+      delivery_mode: 'online_only',
       rules: expect.objectContaining({
         max_ai_evidence_level: 'E1',
         hourly_return_scoring: 'deferred',
@@ -479,15 +506,10 @@ it('stores workspace market changes and freezes effective markets in RunSchedule
     check.result = 'pass';
   });
   report.enabled = capabilityGates(report.checks);
-  const preference = {
-    region: '合成地区',
-    currency: null,
-    language: null,
-    platforms: ['合成平台'],
-    notes: null,
-  };
-  const override = { ...preference, region: '其他地区' };
+  const preference = onlineMarket;
+  const override = { ...preference, region: '其他地区', delivery_mode: 'unrestricted' as const };
   expect(await host.getMarketPreference()).toBeNull();
+  expect(deliveryModeFor(await host.getMarketPreference())).toBe('unrestricted');
   expect(await host.setMarketPreference(preference)).toEqual(preference);
   await host.close();
   host = make();
@@ -501,6 +523,11 @@ it('stores workspace market changes and freezes effective markets in RunSchedule
   expect((await host.getRun(inherited.run_id))?.config.market).toEqual(preference);
   expect(other.config.market).toEqual(override);
   expect(unrestricted.config.market).toBeNull();
+  await host.close(0);
+  host = make();
+  await host.restore();
+  expect((await host.getRun(inherited.run_id))?.config.market).toEqual(preference);
+  expect((await host.getRun(other.run_id))?.config.market).toEqual(override);
   await host.close(0);
   const reopened = WorkspaceWriter.open(path!);
   try {

@@ -38,7 +38,7 @@ import {
   playbackRunId,
 } from './fixtures.js';
 import { simulateEconomics, seedResearch, currentPin } from './economics.js';
-import { seedTrendOpportunity } from './trends.js';
+import { seedDeliveryOpportunity, seedTrendOpportunity } from './trends.js';
 export { defaultConfig, fixtureEvents, playbackRunId, workbenchRunId } from './fixtures.js';
 
 export function createMockApi(intervalMs = 1000): RadarApi {
@@ -163,6 +163,7 @@ export function createMockApi(intervalMs = 1000): RadarApi {
   seedResearch(emit, getRun('RUN-0409'), 'legacy');
   seedResearch(emit, getRun('RUN-0410'), 'current');
   seedTrendOpportunity(emit, getRun);
+  seedDeliveryOpportunity(emit, getRun);
   seedRelaySource(emit, getRun);
   const seed = makeIntake(true);
   const example = seed.generate(relaySourceRunId);

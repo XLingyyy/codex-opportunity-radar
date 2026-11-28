@@ -9,7 +9,27 @@ import type {
 import { NUMBER_KIND } from '../labels';
 import { Chip, Empty } from '../ui';
 import type { TabId } from '../OpportunityView';
-import { BuyerMotives, CompliantVariants, TrendWindow, VetoNotice } from './Insights';
+import {
+  BuyerMotives,
+  CompliantVariants,
+  DeliveryNotice,
+  DiscoveryExclusion,
+  TrendWindow,
+  VetoNotice,
+} from './Insights';
+
+/** Why approval is refused for a run's research, mirroring the backend check; null when allowed. */
+export function approvalBlock(research: Run['research'] | undefined) {
+  if (research?.discovery_exclusion) return '所有候选都超出交付边界，没有可批准的做法';
+  const card = research?.card;
+  if (card?.compliance_veto) return '这个做法被合规否决，不能批准试验';
+  const boundary = card?.delivery_boundary;
+  if (boundary?.blocked)
+    return boundary.outcome === 'outside_boundary'
+      ? '这门生意超出交付边界（需要线下环节），不能批准试验'
+      : '交付方式待补证，查清能否线上交付后才能批准试验';
+  return null;
+}
 
 const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
 
@@ -125,8 +145,20 @@ export function CardTab({
   onOpenOpportunity: (opportunityId: string) => void;
 }) {
   const card = run.research?.card;
+  const exclusion = run.research?.discovery_exclusion;
+  if (!card && exclusion)
+    return (
+      <DiscoveryExclusion
+        api={api}
+        run={run}
+        exclusion={exclusion}
+        onOpenOpportunity={onOpenOpportunity}
+      />
+    );
   if (!card) return <Empty>机会卡还没有生成。整理阶段完成后会出现在这里。</Empty>;
   const passed = card.score >= card.recommendation_threshold;
+  const boundary = card.delivery_boundary;
+  const blockReason = approvalBlock(run.research);
 
   return (
     <article className="report">
@@ -140,6 +172,11 @@ export function CardTab({
           <Chip tone={passed ? 'green' : 'amber'}>
             {passed ? '达到推荐线' : '未达推荐线'} {card.recommendation_threshold}
           </Chip>
+          {boundary?.blocked && (
+            <Chip tone={boundary.outcome === 'outside_boundary' ? 'red' : 'amber'}>
+              {boundary.message ?? '交付边界未通过'}
+            </Chip>
+          )}
         </div>
       </section>
       {card.relay_evidence_ids && card.relay_evidence_ids.length > 0 && (
@@ -149,10 +186,12 @@ export function CardTab({
         </p>
       )}
       {card.compliance_veto && <VetoNotice veto={card.compliance_veto} />}
+      {boundary?.blocked && <DeliveryNotice boundary={boundary} run={run} />}
       <section>
         <h3>一句话</h3>
         <p className="lead">{card.summary}</p>
       </section>
+      {boundary && !boundary.blocked && <DeliveryNotice boundary={boundary} run={run} />}
       {card.buyer_motives && <BuyerMotives groups={card.buyer_motives} />}
       {card.trend && <TrendWindow trend={card.trend} />}
       {card.dimensions && (
@@ -212,7 +251,11 @@ export function CardTab({
           </button>
         ) : (
           <span className="muted" style={{ marginRight: 'auto' }}>
-            {card.compliance_veto ? '落地方案：因合规否决未调研' : '落地方案：尚未生成'}
+            {card.compliance_veto
+              ? '落地方案：因合规否决未调研'
+              : boundary?.blocked
+                ? `落地方案：因${boundary.outcome === 'outside_boundary' ? '超出交付边界' : '交付待补证'}未调研`
+                : '落地方案：尚未生成'}
           </span>
         )}
         <button
@@ -233,12 +276,12 @@ export function CardTab({
         </button>
         <button
           className="btn btn-primary"
-          disabled={!canApprove || currentDecision === 'approve' || !!card.compliance_veto}
+          disabled={!canApprove || currentDecision === 'approve' || !!blockReason}
           title={
             currentDecision === 'approve'
               ? '已登记为批准'
-              : card.compliance_veto
-                ? '这个做法被合规否决，不能批准试验'
+              : blockReason
+                ? blockReason
                 : canApprove
                   ? undefined
                   : '最近一次运行走到“决策”阶段后才能批准'

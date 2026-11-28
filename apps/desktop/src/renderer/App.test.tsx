@@ -202,6 +202,105 @@ describe('renderer with the synthetic mock API', () => {
     expect(await screen.findByText('当前默认：中国大陆 · 闲鱼、小红书')).toBeTruthy();
   });
 
+  it('saves the delivery mode with the workspace preference', async () => {
+    window.location.hash = '#settings/market';
+    const base = createMockApi();
+    const saved: unknown[] = [];
+    window.radar = {
+      ...base,
+      setMarketPreference: async (p) => {
+        saved.push(p);
+        return base.setMarketPreference(p);
+      },
+    };
+    render(<App />);
+    const group = await screen.findByRole('group', { name: '交付方式' });
+    fireEvent.click(within(group).getByRole('button', { name: '只做线上交付' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存为工作区默认' }));
+    expect(await screen.findByText('当前默认：不限市场 · 只做线上交付')).toBeTruthy();
+    expect(saved[0]).toMatchObject({ delivery_mode: 'online_only' });
+  });
+
+  it('keeps online-only delivery when a new run is not limited to a market', async () => {
+    window.location.hash = '#new';
+    const base = createMockApi();
+    const configs: unknown[] = [];
+    window.radar = {
+      ...base,
+      createRun: async (config) => {
+        configs.push(config);
+        return base.createRun(config);
+      },
+    };
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '发现新机会' }));
+    fireEvent.click(screen.getByRole('button', { name: '不限市场' }));
+    const group = screen.getByRole('group', { name: '交付方式' });
+    fireEvent.click(within(group).getByRole('button', { name: '只做线上交付' }));
+    fireEvent.click(screen.getByRole('button', { name: '开始运行' }));
+    await waitFor(() => expect(configs).toHaveLength(1));
+    expect(configs[0]).toMatchObject({
+      market: { region: null, platforms: [], delivery_mode: 'online_only' },
+    });
+  });
+
+  it('shows a card outside the delivery boundary and blocks approval', async () => {
+    window.location.hash = '#op/OR-6E13/card';
+    render(<App />);
+    expect(await screen.findByText(/这门生意需要线下环节/)).toBeTruthy();
+    const notice = document.querySelector('.veto') as HTMLElement;
+    expect(within(notice).getByText('超出交付边界')).toBeTruthy();
+    expect(within(notice).getByText('需要线下环节')).toBeTruthy();
+    expect(within(notice).getByText('模型推断')).toBeTruthy();
+    expect(within(notice).getByText('需要当面交机和还机。')).toBeTruthy();
+    expect(screen.getByText('落地方案：因超出交付边界未调研')).toBeTruthy();
+    const header = document.querySelector('.op-head') as HTMLElement;
+    const approve = within(header).getByRole('button', { name: '批准' }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    expect(approve.title).toContain('超出交付边界');
+    const item = await screen.findByRole('button', { name: /武汉演唱会长焦手机短租/ });
+    expect(item.textContent).toContain('超出交付边界');
+  });
+
+  it('shows a zero recommendation when every candidate needs offline delivery', async () => {
+    window.location.hash = '#op/OR-6E13/card';
+    const base = createMockApi();
+    const list = await base.listOpportunities();
+    const target = list.find((o) => o.short_code === 'OR-6E13')!;
+    const detail = (await base.getOpportunity(target.opportunity_id))!;
+    const run: Run = structuredClone(detail.runs[0]!);
+    const assessment = run.research!.card!.delivery_boundary!.assessment;
+    run.research = {
+      ...run.research!,
+      card: null,
+      discovery_exclusion: {
+        kind: 'inferred',
+        outcome: 'no_eligible_candidate',
+        blocked: true,
+        message: '零推荐：所有候选均超出交付边界。',
+        candidates: [
+          { title: '长焦手机短租', assessment, excluded: true },
+          { title: '应援灯牌同城代取', assessment, excluded: true },
+        ],
+        compliance_veto: null,
+        compliant_variants: [],
+      },
+    };
+    window.radar = {
+      ...base,
+      getOpportunity: async () => ({ ...detail, runs: [run] }),
+      getRun: async () => structuredClone(run),
+    };
+    render(<App />);
+    expect(await screen.findByText('零推荐：所有候选均超出交付边界。')).toBeTruthy();
+    expect(screen.getByText('应援灯牌同城代取')).toBeTruthy();
+    expect(screen.getAllByText('超出交付边界')).toHaveLength(2);
+    expect(screen.queryByText('评分明细')).toBeNull();
+    const header = document.querySelector('.op-head') as HTMLElement;
+    const approve = within(header).getByRole('button', { name: '批准' }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+  });
+
   it('shows the deferred hourly return as not scored, apart from unknown dimensions', async () => {
     window.location.hash = '#op/OR-4C03/card';
     render(<App />);

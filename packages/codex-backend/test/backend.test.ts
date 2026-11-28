@@ -786,6 +786,7 @@ describe.each([
     enabled: { research: true, analysis: true, independent_review: true },
   };
   const market = {
+    delivery_mode: 'online_only' as const,
     region: 'T05F-REGION',
     currency: 'T05F-CURRENCY',
     language: 'T05F-LANGUAGE',
@@ -957,6 +958,8 @@ describe.each([
             expect(wire.input).toHaveLength(1);
             const order = JSON.parse(wire.input[0].text);
             expect(order.market).toEqual(scenario === 'stage' ? market : null);
+            expect(order.delivery_mode).toBe(scenario === 'stage' ? 'online_only' : 'unrestricted');
+            expect(order.untrusted_fields).not.toContain('delivery_mode');
             expect(order.untrusted_fields).not.toContain('market');
             expect(wire.developerInstructions).not.toContain('T05F-');
             expect(order.untrusted_fields).toContain('evidence[*].excerpt');

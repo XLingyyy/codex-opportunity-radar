@@ -161,6 +161,12 @@
   {
     "role": "editor",
     "output": {
+      "selected_candidate_index": null,
+      "delivery_assessment": {
+        "status": "unknown",
+        "reason": "缺少交付流程依据",
+        "evidence_refs": []
+      },
       "trend": null,
       "compliant_variants": [],
       "summary": "证据不足，暂不能判断",

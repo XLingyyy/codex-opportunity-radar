@@ -47,7 +47,13 @@ function requestSubject(
       selected.length &&
       selected.every((id) => c.claims.some((local) => host.result + '-' + local === id)),
   );
-  const named = candidates?.length === 1 ? candidates[0]!.title : undefined;
+  const index = card.delivery_boundary?.selected_candidate_index;
+  const named =
+    typeof index === 'number'
+      ? card.delivery_boundary?.candidates[index]?.title
+      : candidates?.length === 1
+        ? candidates[0]!.title
+        : undefined;
   const shortFact = (value: string | null | undefined, ids: string[], limit: number) => {
     if (!value || unspecified.test(value.trim())) return '';
     const excerpts = claims
@@ -62,11 +68,12 @@ function requestSubject(
       .trim();
     return shorten(first, limit);
   };
+  const summary = card.delivery_boundary?.blocked
+    ? (results?.card?.summary ?? title)
+    : card.summary;
   const name = shortFact(
     named ??
-      (run.config.mode === 'discovery' || /^开放发现(?:\s*·|$)/u.test(title)
-        ? card.summary
-        : title),
+      (run.config.mode === 'discovery' || /^开放发现(?:\s*·|$)/u.test(title) ? summary : title),
     selected,
     52,
   );
@@ -188,6 +195,15 @@ export function relayQuestions(
 
   const card = run.research?.card;
   if (card) {
+    const boundary = card.delivery_boundary;
+    if (boundary?.outcome === 'needs_evidence')
+      add({
+        origin: 'card_gap',
+        ref: 'delivery_assessment',
+        description: '核对公开交付说明中从下单到完成交付的步骤，是否需要当面办理、寄送实物或到场',
+        detail: boundary.assessment.reason,
+        evidenceRefs: boundary.assessment.evidence_refs,
+      });
     add({ origin: 'card_gap', ref: 'key_gap', description: card.gap });
     const observe = card.cheapest_test_details?.observe;
     const target = observe && !unspecified.test(observe) ? observe : card.cheapest_test;

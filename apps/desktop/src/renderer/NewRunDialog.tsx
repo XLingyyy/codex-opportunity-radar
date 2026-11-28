@@ -3,7 +3,9 @@ import { CircleAlert, CircleCheck } from 'lucide-react';
 import {
   runConfigSchema,
   capabilityEnabled,
+  deliveryModeFor,
   type CapabilityReport,
+  type DeliveryMode,
   type DiscoveryLens,
   type MarketPreference,
   type Opportunity,
@@ -19,7 +21,15 @@ import {
   ROLE_ORDER,
 } from './labels';
 import { Dialog, Stepper } from './ui';
-import { MarketFields, marketForm, marketSummary, parseMarket, type MarketForm } from './Market';
+import {
+  DeliveryChoice,
+  MarketFields,
+  marketForm,
+  marketSummary,
+  parseMarket,
+  withDelivery,
+  type MarketForm,
+} from './Market';
 
 export interface NewRunPreset {
   mode: 'deep_dive' | 'discovery';
@@ -79,11 +89,13 @@ export function NewRunDialog({
   const [marketMode, setMarketMode] = useState<'default' | 'custom' | 'none'>('default');
   const [workspaceMarket, setWorkspaceMarket] = useState<MarketPreference | null>(null);
   const [market, setMarket] = useState<MarketForm>(marketForm(null));
+  const [delivery, setDelivery] = useState<DeliveryMode>('unrestricted');
   useEffect(() => {
     api.getMarketPreference().then(
       (p) => {
         setWorkspaceMarket(p);
         setMarket(marketForm(p));
+        setDelivery(deliveryModeFor(p));
       },
       () => setWorkspaceMarket(null),
     );
@@ -111,15 +123,18 @@ export function NewRunDialog({
 
   async function submit() {
     setError(null);
+    // Delivery is chosen apart from the market fields, so "不限市场" can still mean online only.
     let marketField: { market?: MarketPreference | null } = {};
-    if (marketMode === 'none') marketField = { market: null };
+    if (marketMode === 'default' && delivery !== deliveryModeFor(workspaceMarket))
+      marketField = { market: withDelivery(workspaceMarket, delivery) };
+    if (marketMode === 'none') marketField = { market: withDelivery(null, delivery) };
     if (marketMode === 'custom') {
       const parsedMarket = parseMarket(market);
       if ('error' in parsedMarket) {
         setError(parsedMarket.error);
         return;
       }
-      marketField = { market: parsedMarket.value };
+      marketField = { market: withDelivery(parsedMarket.value, delivery) };
     }
     const common = {
       ...marketField,
@@ -261,6 +276,11 @@ export function NewRunDialog({
           )}
           {marketMode === 'custom' && <MarketFields form={market} onChange={setMarket} />}
         </div>
+      </div>
+
+      <div className="group">
+        <h4>交付方式</h4>
+        <DeliveryChoice value={delivery} onChange={setDelivery} />
       </div>
 
       <div className="group">

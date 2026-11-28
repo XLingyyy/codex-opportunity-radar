@@ -1,5 +1,10 @@
 import { useState } from 'react';
-import { marketPreferenceSchema, type MarketPreference } from '@radar/contracts';
+import {
+  deliveryModeFor,
+  marketPreferenceSchema,
+  type DeliveryMode,
+  type MarketPreference,
+} from '@radar/contracts';
 
 export const EMPTY_MARKET: MarketPreference = {
   region: null,
@@ -9,11 +14,50 @@ export const EMPTY_MARKET: MarketPreference = {
   notes: null,
 };
 
+export const DELIVERY_LABEL: Record<DeliveryMode, string> = {
+  online_only: '只做线上交付',
+  unrestricted: '交付方式不限',
+};
+
 /** One line for headers and run info; null means the run is not limited to a market. */
 export function marketSummary(p: MarketPreference | null | undefined) {
-  if (!p) return '不限市场';
-  const parts = [p.region, p.currency, p.language, p.platforms.join('、')].filter(Boolean);
-  return parts.length ? parts.join(' · ') : '不限市场';
+  const parts = p ? [p.region, p.currency, p.language, p.platforms.join('、')].filter(Boolean) : [];
+  const base = parts.length ? parts.join(' · ') : '不限市场';
+  return deliveryModeFor(p) === 'online_only' ? base + ' · 只做线上交付' : base;
+}
+
+/** Returns the market with the delivery mode applied; null stays null when nothing is limited. */
+export function withDelivery(
+  p: MarketPreference | null,
+  mode: DeliveryMode,
+): MarketPreference | null {
+  if (deliveryModeFor(p) === mode) return p;
+  return { ...(p ?? EMPTY_MARKET), delivery_mode: mode };
+}
+
+export function DeliveryChoice({
+  value,
+  onChange,
+}: {
+  value: DeliveryMode;
+  onChange: (mode: DeliveryMode) => void;
+}) {
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      <div className="segmented" role="group" aria-label="交付方式">
+        {(['online_only', 'unrestricted'] as const).map((mode) => (
+          <button key={mode} aria-pressed={value === mode} onClick={() => onChange(mode)}>
+            {mode === 'online_only' ? '只做线上交付' : '不限'}
+          </button>
+        ))}
+      </div>
+      <p className="secondary">
+        {value === 'online_only'
+          ? '需要实物、当面交接、上门或到场的生意不会成为主线，也不会进入落地调研。'
+          : '线下交付的生意照常调研，卡片仍会写出交付判断。'}
+      </p>
+    </div>
+  );
 }
 
 const text = (v: string) => (v.trim() ? v.trim() : null);
@@ -115,6 +159,7 @@ export function MarketSettings({
   onSave: (p: MarketPreference | null) => Promise<MarketPreference | null>;
 }) {
   const [form, setForm] = useState<MarketForm>(marketForm(initial));
+  const [delivery, setDelivery] = useState<DeliveryMode>(deliveryModeFor(initial));
   const [saved, setSaved] = useState<MarketPreference | null>(initial);
   const [message, setMessage] = useState<{ tone: 'red' | 'green'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -126,11 +171,12 @@ export function MarketSettings({
       const result = await onSave(value);
       setSaved(result);
       setForm(marketForm(result));
+      setDelivery(deliveryModeFor(result));
       setMessage({
         tone: 'green',
         text: result
           ? '已保存。之后新建的运行会默认使用这份偏好。'
-          : '已清空，新建运行默认不限市场。',
+          : '已清空，新建运行默认不限市场、交付方式不限。',
       });
     } catch (e) {
       setMessage({ tone: 'red', text: e instanceof Error ? e.message : String(e) });
@@ -143,6 +189,10 @@ export function MarketSettings({
     <div className="stack">
       <p className="secondary">当前默认：{marketSummary(saved)}</p>
       <MarketFields form={form} onChange={setForm} />
+      <div>
+        <h4 style={{ margin: '0 0 6px' }}>交付方式</h4>
+        <DeliveryChoice value={delivery} onChange={setDelivery} />
+      </div>
       {message && <p className={message.tone === 'red' ? 'error' : 'hint'}>{message.text}</p>}
       <div className="field-row">
         <button
@@ -151,7 +201,7 @@ export function MarketSettings({
           onClick={() => {
             const parsed = parseMarket(form);
             if ('error' in parsed) setMessage({ tone: 'red', text: parsed.error });
-            else void save(parsed.value);
+            else void save({ ...parsed.value, delivery_mode: delivery });
           }}
         >
           保存为工作区默认
