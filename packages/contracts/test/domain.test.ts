@@ -1,6 +1,20 @@
 import { expect, it } from 'vitest';
-import { numberRecordSchema, runConfigSchema, type NumberRecord } from '@radar/contracts';
+import {
+  numberRecordSchema,
+  runConfigSchema,
+  stage,
+  role,
+  stageForRole,
+  roleForStage,
+  type NumberRecord,
+} from '@radar/contracts';
 import { defaultConfig } from '@radar/mock-api';
+
+it('assigns every working stage to exactly one role and leaves decisions to the user', () => {
+  const working = stage.options.filter((id) => id !== 'awaiting-decision');
+  expect(role.options.map((id) => stageForRole[id]).sort()).toEqual([...working].sort());
+  for (const id of role.options) expect(roleForStage(stageForRole[id])).toBe(id);
+});
 
 const unavailable: NumberRecord = {
   kind: 'unavailable',

@@ -35,13 +35,20 @@ export interface ScheduledRun {
   previous?: RunState;
   pauseReason?: string;
 }
+export function sameJob(previous: Attempt, binding: Attempt['binding'], round: number) {
+  return (
+    previous.binding.worker_id === binding.worker_id &&
+    previous.binding.stage_id === binding.stage_id &&
+    previous.binding.variant === binding.variant &&
+    previous.round === round
+  );
+}
 export function emptySchedule() {
   return {
     view: emptyProjection(),
     runs: new Map<string, ScheduledRun>(),
     attempts: new Map<string, Attempt>(),
     limited: false,
-    lastSeq: 0,
   };
 }
 export function applyEvents(state: ReturnType<typeof emptySchedule>, events: Envelope[]) {
@@ -49,7 +56,6 @@ export function applyEvents(state: ReturnType<typeof emptySchedule>, events: Env
   for (const raw of events) {
     const event = historicalEvent(raw);
     project(view, event);
-    state.lastSeq = event.seq;
     if (event.event_type === 'QueueResumed') state.limited = false;
     if (event.event_type === 'RunScheduled') {
       const plan = scheduleEvents.RunScheduled.parse(event.payload);

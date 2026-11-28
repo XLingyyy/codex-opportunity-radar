@@ -15,7 +15,10 @@
     "@radar/contracts": "0.1.0",
     "lucide-react": "0.468.0",
     "react": "19.1.0",
-    "react-dom": "19.1.0"
+    "react-dom": "19.1.0",
+    "@radar/core": "0.1.0",
+    "@radar/codex-backend": "0.1.0",
+    "zod": "^4.1.0"
   },
   "devDependencies": {
     "@radar/mock-api": "0.1.0",

@@ -1,10 +1,8 @@
 import { useState } from 'react';
 import { Ban, Flame, Lightbulb, MessageSquareQuote } from 'lucide-react';
-import type { RadarApi, Run } from '@radar/contracts';
+import type { OpportunityCard, RadarApi, Run } from '@radar/contracts';
 import { formatClock } from '../labels';
 import { Chip } from '../ui';
-
-type Card = NonNullable<NonNullable<Run['research']>['card']>;
 
 export const VETO_LABEL: Record<string, string> = {
   legality: '合法性',
@@ -30,7 +28,7 @@ const WINDOW_LABEL = {
 } as const;
 const WINDOW_TONE = { possibly_open: 'green', possibly_over: 'red', unknown: 'gray' } as const;
 
-export function VetoNotice({ veto }: { veto: NonNullable<Card['compliance_veto']> }) {
+export function VetoNotice({ veto }: { veto: NonNullable<OpportunityCard['compliance_veto']> }) {
   return (
     <section className="veto">
       <div className="veto-head">
@@ -53,7 +51,11 @@ export function VetoNotice({ veto }: { veto: NonNullable<Card['compliance_veto']
   );
 }
 
-export function BuyerMotives({ groups }: { groups: NonNullable<Card['buyer_motives']> }) {
+export function BuyerMotives({
+  groups,
+}: {
+  groups: NonNullable<OpportunityCard['buyer_motives']>;
+}) {
   const filled = groups.filter((g) => g.motives.length > 0);
   return (
     <section>
@@ -100,7 +102,7 @@ export function BuyerMotives({ groups }: { groups: NonNullable<Card['buyer_motiv
   );
 }
 
-export function TrendWindow({ trend }: { trend: NonNullable<Card['trend']> }) {
+export function TrendWindow({ trend }: { trend: NonNullable<OpportunityCard['trend']> }) {
   return (
     <section>
       <h3>热点触发与窗口</h3>
@@ -132,7 +134,7 @@ export function CompliantVariants({
 }: {
   api: RadarApi;
   run: Run;
-  variants: NonNullable<Card['compliant_variants']>;
+  variants: NonNullable<OpportunityCard['compliant_variants']>;
   onOpenOpportunity: (opportunityId: string) => void;
 }) {
   const [busy, setBusy] = useState<number | null>(null);

@@ -9,6 +9,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { renameWithRetry } from './file-rename.js';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -50,7 +51,7 @@ export function acquireWriterLock(directory: string) {
     writeFileSync(join(candidate, 'owner'), JSON.stringify(owner), { mode: 0o600, flush: true });
     for (;;) {
       try {
-        renameSync(candidate, gate);
+        renameWithRetry(candidate, gate, () => !existsSync(gate));
         break;
       } catch (error) {
         if (!existsSync(gate)) throw error;
@@ -69,7 +70,7 @@ export function acquireWriterLock(directory: string) {
     if (existsSync(candidate)) rmSync(candidate, { recursive: true });
   }
   function releaseGuard() {
-    renameSync(gate, candidate);
+    renameWithRetry(gate, candidate, () => !existsSync(candidate));
     rmSync(candidate, { recursive: true });
   }
   try {

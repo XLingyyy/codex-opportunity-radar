@@ -242,6 +242,24 @@ describe('renderer with the synthetic mock API', () => {
     );
   });
 
+  it('shows research as disabled when a modern report lacks the checks required by its enabled flag', async () => {
+    window.location.hash = '#new';
+    const base = createMockApi();
+    window.radar = {
+      ...base,
+      getCapabilityReport: async () => ({
+        ...(await base.getCapabilityReport()),
+        enabled: { research: true, independent_review: false },
+        checks: [{ name: 'search', result: 'pass', impact: null }],
+      }),
+    };
+    render(<App />);
+    expect(await screen.findByText(/研究阶段已停用/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: '开始运行' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
   it('passes the chosen discovery lens when creating a discovery run', async () => {
     window.location.hash = '#new';
     const base = createMockApi();

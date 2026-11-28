@@ -16,6 +16,7 @@
     "@radar/contracts": "0.1.0",
     "@radar/core": "0.1.0",
     "ajv": "^8.20.0",
-    "zod": "^4.1.0"
+    "zod": "^4.1.0",
+    "@radar/gateway": "0.1.0"
   }
 }

@@ -1,33 +1,30 @@
 import { randomUUID } from 'node:crypto';
 import {
-  allowedEditorMetrics,
-  formulas,
   failureDetails,
   type FailureKind,
-  surferSlice,
   type CapabilityReport,
-  type Rules,
   eventPayloads,
-  newRun,
+  stageForRole,
+  roleForStage,
+  type WorkStage,
   runConfigSchema,
   type Artifact,
   type AttemptOutcome,
-  type AttemptPlan,
   type Binding,
   type EventName,
-  type MarketPreference,
-  type ParameterSnapshot,
   type Opportunity,
   type RunConfigInput,
   type RunState,
   type StageState,
   type SurfResult,
 } from '@radar/contracts';
+import { followEvents } from './read-model.js';
 import { WorkspaceWriter } from './writer.js';
 import {
   budgetActiveTime,
   applyEvents,
   emptySchedule,
+  sameJob,
   type ScheduledRun,
   type Attempt,
 } from './schedule-view.js';
@@ -38,85 +35,19 @@ import {
   evaluateRound,
   researchEvidence,
   snapshotItem,
-  snapshotMatches,
 } from './research.js';
-import { mustGet, workerKey, type Projection } from './projection.js';
+import { mustGet, type Projection } from './projection.js';
 
-import { rolePrompt, loadRules } from './prompts.js';
-import { questions, registeredClaims, scopedLaunchIds, type Results } from './role-data.js';
-import { economicsInputGuide } from './economics-inputs.js';
+import { loadRules } from './prompts.js';
+import { prepareWorkOrder, type WorkOrder } from './work-order.js';
 import {
-  checkParameterVersion,
-  requireLegacyEconomics,
+  scheduledRun,
+  recalculationParameters,
   EconomicsError,
   operatingParameters,
 } from './workbench.js';
 import { validateOutput } from './validation.js';
 type Stage = Binding['stage_id'];
-export const workOrderUntrustedFields = Object.freeze([
-  'subject',
-  'subject.variant_hypothesis',
-  'evidence[*].excerpt',
-  'evidence[*].context',
-  'evidence[*].locator',
-  'evidence[*].source_url',
-  'evidence[*].model_proposal',
-  'evidence[*].model_proposal.proposed_claim',
-  'evidence[*].model_proposal.buyer_voice',
-  'evidence[*].model_proposal.transaction_fields',
-  'evidence[*].model_proposal.platform_counter',
-  'evidence[*].model_proposal.claimed_published_at',
-  'artifacts',
-  'previous_attempt',
-  'claims',
-  'conflicts',
-  'review',
-  'card',
-  'd1',
-  'questions[*].question',
-  'gaps',
-]);
-export interface WorkOrder extends AttemptPlan {
-  trend_window?: ScheduledRun['run']['trend_window'];
-  discovery_lens?: import('@radar/contracts').DiscoveryLens;
-  market?: MarketPreference | null;
-  allowed_metrics?: typeof allowedEditorMetrics;
-  previous_validation?: { attempt_id: string; failures: string[] };
-  subject?:
-    | { topic: string | null }
-    | {
-        opportunity_id: string;
-        topic?: string;
-        variant_hypothesis?: Opportunity['variant_hypothesis'];
-      };
-  untrusted_fields: string[];
-  mode: 'deep_dive' | 'discovery';
-  limits: { active_ms: number; run_ms: number; max_rounds: number };
-  slice?: ReturnType<typeof surferSlice>;
-  rules?: Rules;
-  cost_assumptions?: Rules['cost_assumptions'];
-  claims?: ReturnType<typeof registeredClaims>;
-  conflicts?: NonNullable<Results['host']>['output']['conflicts'];
-  analysis?: {
-    coverage: ScheduledRun['run']['coverage'];
-    assessments: ReturnType<typeof snapshotItem>['assessment'][];
-  };
-  review?: NonNullable<Results['review']>['output'];
-  card?: Results['card'];
-  questions?: ReturnType<typeof questions>;
-  d1?: Results['d1'];
-  formulas?: { formula_id: string; inputs: readonly string[] }[];
-  economics_input_guide?: ReturnType<typeof economicsInputGuide>;
-  user_params?: ParameterSnapshot['params'];
-  operating_scope?: ParameterSnapshot['scope'];
-  binding: Binding;
-  token: string;
-  evidence: ReturnType<typeof snapshotItem>[];
-  artifacts: Artifact[];
-  absent_workers: string[];
-  remaining_active_ms: number;
-  remaining_run_ms: number;
-}
 export interface WorkerLauncher {
   // A terminal notification to settle() certifies that the owned turn has stopped.
   /** 'limited' certifies no process was started. */
@@ -126,14 +57,6 @@ export interface WorkerLauncher {
   forceStopTree(binding: Binding): boolean;
   confirmedStopped(binding: Binding): boolean;
 }
-const roles = {
-  surfing: 'surfer',
-  roundtable: 'host',
-  'blind-review': 'reviewer',
-  digesting: 'editor',
-  'launch-research': 'researcher',
-} as const;
-type WorkStage = keyof typeof roles;
 type Options = { concurrency?: number; now?: () => number; automaticTimer?: boolean };
 type Budgets = { activeMs?: number; deadlineMs?: number; graceMs?: number };
 type View = ReturnType<typeof emptySchedule>;
@@ -167,17 +90,9 @@ function waitingRetry(attempt: Attempt) {
     ['stopped', 'limited', 'interrupted', 'aborted', 'invalid'].includes(attempt.end.outcome)
   );
 }
-function sameJob(previous: Attempt, binding: Binding, round: number) {
-  return (
-    previous.binding.worker_id === binding.worker_id &&
-    previous.binding.stage_id === binding.stage_id &&
-    previous.binding.variant === binding.variant &&
-    previous.round === round
-  );
-}
 export class StageRetryError extends Error {}
 export class Scheduler {
-  private readonly views = new Map<WorkspaceWriter, View>();
+  private readonly views = new Map<WorkspaceWriter, () => View>();
   private readonly limit: number;
   private readonly now: () => number;
   private timer?: ReturnType<typeof setTimeout>;
@@ -207,9 +122,12 @@ export class Scheduler {
     this.tick();
   }
   private view(writer: WorkspaceWriter) {
-    const state = this.views.get(writer) ?? emptySchedule();
-    this.views.set(writer, state);
-    return applyEvents(state, writer.readFrom(state.lastSeq + 1));
+    let read = this.views.get(writer);
+    if (!read) {
+      read = followEvents(writer, emptySchedule, applyEvents);
+      this.views.set(writer, read);
+    }
+    return read();
   }
   private writer(workspace: string) {
     if (this.closed || !Object.hasOwn(this.writers, workspace))
@@ -220,17 +138,7 @@ export class Scheduler {
     const config = runConfigSchema.parse(input);
     const writer = this.writer(workspace);
     const view = this.view(writer).view;
-    if (config.market === undefined) config.market = view.marketPreference;
-    const run = newRun(randomUUID(), config, new Date().toISOString());
-    if (
-      opportunity &&
-      (config.opportunity_id !== opportunity.opportunity_id ||
-        view.opportunities.has(opportunity.opportunity_id) ||
-        [...view.opportunities.values()].some((o) => o.short_code === opportunity.short_code))
-    )
-      throw new Error('Invalid new opportunity');
-    if (config.mode === 'deep_dive' && !opportunity)
-      mustGet(view.opportunities, config.opportunity_id);
+    const run = scheduledRun(view, config, opportunity);
     const initial_rules = loadRules(writer.directory);
     emit(writer, run.run_id, 'RunScheduled', {
       initial_rules,
@@ -282,15 +190,7 @@ export class Scheduler {
     const state = this.view(writer);
     const current = state.runs.get(runId);
     if (!current) throw new EconomicsError('找不到运行');
-    requireLegacyEconomics(state.view, runId);
-    const opportunityId = current.run.config.opportunity_id;
-    if (
-      !opportunityId ||
-      !['awaiting-decision', 'completed'].includes(current.run.state) ||
-      current.run.research?.card?.launch?.d1.status !== 'completed'
-    )
-      throw new EconomicsError('运行需已到达待决策阶段且已完成公开调研');
-    checkParameterVersion(state.view, opportunityId, version);
+    recalculationParameters(state.view, current.run, version);
     const states = Object.values(this.writers).map((w) => this.view(w));
     if (
       this.draining ||
@@ -315,9 +215,7 @@ export class Scheduler {
   retryStage(workspace: string, runId: string) {
     const writer = this.writer(workspace);
     const current = mustGet(this.view(writer).runs, runId);
-    const stage = (Object.keys(roles) as WorkStage[]).find(
-      (s) => current.run.stages[s] === 'failed',
-    );
+    const stage = Object.values(stageForRole).find((s) => current.run.stages[s] === 'failed');
     if (current.run.state !== 'failed' || !stage) throw new StageRetryError('没有可重试的失败阶段');
     const from = current.retries[stage]?.from ?? 0;
     const attempts = current.attempts.slice(from).filter((a) => a.binding.stage_id === stage);
@@ -752,7 +650,7 @@ export class Scheduler {
         stage,
         stage === 'launch-research'
           ? 'researcher-d1'
-          : (previous?.binding.worker_id ?? roles[stage]),
+          : (previous?.binding.worker_id ?? roleForStage(stage)),
         1,
       );
     if (!previous.end) return false;
@@ -785,179 +683,16 @@ export class Scheduler {
     round: number,
     recalculate = false,
   ) {
-    const role = roles[stage];
-    const binding: Binding = {
-      workspace_id: current.plan.workspace_id,
-      run_id: current.run.run_id,
-      stage_id: stage,
-      role,
-      ...(role === 'researcher' && {
-        variant: worker === 'researcher-d2' ? ('d2' as const) : ('d1' as const),
-      }),
-      worker_id: worker,
-      attempt_id: randomUUID(),
-      lease_generation: 1,
-    };
-    binding.lease_generation = (view.leases.get(workerKey(binding))?.lease_generation ?? 0) + 1;
-    const results = mustGet(view.results, current.run.run_id);
-    const pin = results.pin!;
-    const instructions = rolePrompt(binding, pin.rules_version);
-    const inputs: Stage[] =
-      stage === 'digesting'
-        ? ['roundtable', 'blind-review']
-        : stage === 'launch-research'
-          ? binding.variant === 'd2'
-            ? ['digesting', 'launch-research']
-            : ['digesting']
-          : [];
-    const parameters =
-      binding.variant === 'd2' && current.run.config.opportunity_id
-        ? operatingParameters(view, current.run.config.opportunity_id)
-        : undefined;
-    const plan: AttemptPlan = {
-      ...(binding.variant === 'd2' && { parameter_version: parameters?.version ?? null }),
-      ...(recalculate && { economics_recalculation: true as const }),
-      thread_id: randomUUID(),
-      turn_id: randomUUID(),
+    const { plan, order } = prepareWorkOrder(current, view, {
+      stage,
+      worker,
       round,
-      tick: this.now(),
-      profile: current.run.config.profiles[role],
-      prompt_version: instructions.prompt_version,
-      schema_version: instructions.schema_version,
-      rules_version: pin.rules_version,
-      ...(role === 'reviewer' && {
-        review_mode: this.launcher.reviewCapability?.independent_review
-          ? 'independent'
-          : 'ordinary',
-      }),
-      evidence_snapshot_id: current.snapshot?.evidence_snapshot_id ?? null,
-      evidence_ids:
-        role === 'researcher'
-          ? scopedLaunchIds(
-              results,
-              binding.variant,
-              current.run.evidence.map((e) => e.evidence_id),
-            )
-          : (current.snapshot?.evidence_ids ??
-            current.run.evidence.map((item) => item.evidence_id)),
-      gaps: stage === 'surfing' ? (current.rounds.at(-1)?.gaps ?? []) : [],
-      input_artifacts: current.attempts
-        .filter(
-          (attempt) =>
-            inputs.includes(attempt.binding.stage_id) &&
-            attempt.binding.variant !== 'd2' &&
-            attempt.end?.outcome === 'completed',
-        )
-        .map((attempt) => attempt.end!.resultId),
-    };
-    const evidence = plan.evidence_ids.map((id) => snapshotItem(mustGet(view.evidence, id)));
-    if (
-      current.snapshot &&
-      !snapshotMatches(
-        current.snapshot.evidence_ids.map((id) => snapshotItem(mustGet(view.evidence, id))),
-        current.snapshot.content_hash,
-        !current.plan.initial_rules,
-      )
-    )
-      throw new Error('Evidence snapshot hash mismatch');
-    const artifacts = current.attempts.flatMap((attempt) =>
-      attempt.end?.artifact && plan.input_artifacts.includes(attempt.end.resultId)
-        ? [attempt.end.artifact]
-        : [],
-    );
-    const limits = {
-      active_ms: recalculate
-        ? current.plan.active_ms
-        : Math.max(0, current.activeBudget - budgetActiveTime(current, plan.tick)),
-      run_ms: recalculate ? current.plan.deadline_ms : Math.max(0, current.deadline - plan.tick),
-      max_rounds: current.run.config.max_rounds,
-    };
-    const previous = current.attempts
-      .filter((a) => sameJob(a, binding, round) && a.failures?.length)
-      .at(-1);
-    const opportunity =
-      current.run.config.mode === 'deep_dive'
-        ? mustGet(view.opportunities, current.run.config.opportunity_id)
-        : null;
-    const order: Omit<WorkOrder, 'token'> = {
-      limits,
-      ...(role !== 'researcher' && {
-        trend_window: current.run.trend_window,
-        ...(current.run.config.mode === 'discovery' && {
-          discovery_lens: current.run.config.discovery_lens,
-        }),
-      }),
-      ...(!recalculate &&
-        previous && {
-          previous_validation: {
-            attempt_id: previous.binding.attempt_id,
-            failures: previous.failures!,
-          },
-        }),
-      mode: current.run.config.mode,
-      untrusted_fields: [
-        ...workOrderUntrustedFields,
-        ...(binding.variant === 'd2' ? ['operating_scope'] : []),
-      ],
-      ...(binding.variant !== 'd2' && { market: current.run.config.market ?? null }),
-      ...(role === 'surfer' && {
-        slice: surferSlice(
-          current.run.workers.findIndex((w) => w.worker_id === worker),
-          current.run.workers.length,
-          current.run.config.mode === 'discovery' ? current.run.config.discovery_lens : undefined,
-        ),
-      }),
-      ...((role === 'reviewer' || role === 'editor') && {
-        rules: pin.rules,
-        cost_assumptions: pin.rules.cost_assumptions,
-      }),
-      ...(role === 'editor' && {
-        allowed_metrics: allowedEditorMetrics,
-        claims: registeredClaims(results.host),
-        conflicts: results.host?.output.conflicts.map((x) => ({
-          ...x,
-          a: results.host!.result + '-' + x.a,
-          b: results.host!.result + '-' + x.b,
-        })),
-        review: results.review?.output,
-        analysis: {
-          coverage: current.run.coverage,
-          assessments: evidence.map((e) => e.assessment),
-        },
-      }),
-      ...(role === 'researcher' && { card: results.card }),
-      ...(binding.variant === 'd1' && { questions: questions(results.card) }),
-      ...(binding.variant === 'd2' && {
-        d1: results.d1,
-        formulas: Object.entries(formulas).map(([formula_id, inputs]) => ({ formula_id, inputs })),
-        economics_input_guide: economicsInputGuide(
-          results.card,
-          evidence,
-          pin.rules,
-          parameters?.params,
-        ),
-        user_params: parameters?.params ?? [],
-        operating_scope: parameters?.scope ?? null,
-        cost_assumptions: pin.rules.cost_assumptions,
-      }),
-      ...plan,
-      subject:
-        current.run.config.mode === 'discovery'
-          ? { topic: current.run.config.topic || null }
-          : {
-              opportunity_id: current.run.config.opportunity_id,
-              ...(opportunity?.variant_hypothesis && {
-                topic: opportunity.title,
-                variant_hypothesis: opportunity.variant_hypothesis,
-              }),
-            },
-      binding,
-      evidence,
-      artifacts,
-      absent_workers: stage === 'roundtable' ? current.snapshot!.absent_workers : [],
-      remaining_active_ms: limits.active_ms,
-      remaining_run_ms: limits.run_ms,
-    };
+      recalculate,
+      now: this.now,
+      independentReview:
+        stage === 'blind-review' && !!this.launcher.reviewCapability?.independent_review,
+    });
+    const { binding } = order;
     const token = writer.grant(binding, plan);
     let launchStatus: void | 'limited';
     try {

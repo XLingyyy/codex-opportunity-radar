@@ -1,10 +1,20 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { jobIsEmpty } from './windows-job.js';
-import type { Binding, CapabilityReport, FailureKind } from '@radar/contracts';
-import type { Scheduler, WorkerLauncher, WorkOrder } from '@radar/core';
+import {
+  verifiedCapabilities,
+  type Binding,
+  type CapabilityReport,
+  type FailureKind,
+} from '@radar/contracts';
+import {
+  writeJsonAtomically,
+  type Scheduler,
+  type WorkerLauncher,
+  type WorkOrder,
+} from '@radar/core';
 import { AppServerBackend, type BackendOptions } from './backend.js';
 import { alive } from './process.js';
 import { BackendError } from './protocol.js';
@@ -48,10 +58,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
     );
   }
   private save(b: Binding, owner: Owner) {
-    const path = this.path(b);
-    const tmp = path + '.' + randomUUID();
-    writeFileSync(tmp, JSON.stringify(owner), { flag: 'wx', mode: 0o600 });
-    renameSync(tmp, path);
+    writeJsonAtomically(this.path(b), owner);
   }
   updateCapability(report: CapabilityReport, command?: BackendOptions['command']) {
     this.options.report = report;
@@ -61,7 +68,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
     for (const active of this.active.values()) this.forceStopTree(active.binding);
   }
   get reviewCapability() {
-    return this.options.report.enabled;
+    return verifiedCapabilities(this.options.report);
   }
   start(order: WorkOrder) {
     const { binding, token, ...work } = order;
@@ -108,10 +115,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
     let output: unknown;
     let failure: FailureKind | undefined;
     try {
-      const a = await active.backend.start(binding, {
-        ...order.profile,
-        reasoning: order.profile.reasoning as 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra',
-      });
+      const a = await active.backend.start(binding, order.profile);
       active.owner.thread_id = a.thread_id;
       active.owner.turn_id = a.turn_id;
       this.save(binding, active.owner);
@@ -167,9 +171,11 @@ export class CodexWorkerLauncher implements WorkerLauncher {
     return a.stopped;
   }
   confirmedStopped(b: Binding) {
-    if (this.active.has(b.attempt_id)) return false;
+    const ownerPath = this.path(b);
+    // A stop confirmation also releases the recovery helper's workspace handles.
+    if (this.active.has(b.attempt_id) || this.checking.has(ownerPath)) return false;
     try {
-      const owner: Owner = JSON.parse(readFileSync(this.path(b), 'utf8'));
+      const owner: Owner = JSON.parse(readFileSync(ownerPath, 'utf8'));
       if (owner.host !== hostname()) return false;
       if (owner.stopped === true) return true;
       if (!Number.isSafeInteger(owner.pid) || owner.pid! <= 0) return false;
@@ -177,23 +183,24 @@ export class CodexWorkerLauncher implements WorkerLauncher {
       const receipt = owner.receipt;
       if (
         !receipt ||
-        alive(owner.pid!) ||
         resolve(dirname(receipt)) !== resolve(this.options.workspace, 'owners') ||
         !/^[0-9a-f-]{36}\.exit$/i.test(basename(receipt))
       )
         return false;
       if (existsSync(receipt)) return readFileSync(receipt, 'utf8') === String(owner.pid);
-      if (
-        !this.checking.has(receipt) &&
-        readFileSync(receipt + '.armed', 'utf8') === String(owner.pid)
-      ) {
-        this.checking.add(receipt);
+      if (readFileSync(receipt + '.armed', 'utf8') === String(owner.pid)) {
+        this.checking.add(ownerPath);
         void jobIsEmpty(this.options.workspace, receipt)
           .then((empty) => {
-            if (empty) this.save(b, { ...owner, stopped: true });
+            // The attempt may now have a different owner. Publish only this job's proof.
+            if (empty)
+              writeFileSync(receipt, String(owner.pid), { flag: 'wx', flush: true, mode: 0o600 });
           })
-          .catch((e) => this.options.onError?.(b, e))
-          .finally(() => this.checking.delete(receipt));
+          .catch((e: NodeJS.ErrnoException) => {
+            // Another monitor or recovering launcher can publish the same receipt first.
+            if (e.code !== 'EEXIST') this.options.onError?.(b, e);
+          })
+          .finally(() => this.checking.delete(ownerPath));
       }
       return false;
     } catch {

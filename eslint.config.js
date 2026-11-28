@@ -10,7 +10,7 @@ export default [
     ],
   },
   {
-    files: ['**/*.{ts,js}'],
+    files: ['**/*.{ts,tsx,cts,mts,js,mjs}'],
     languageOptions: { parser: tsParser },
     rules: {
       'no-debugger': 'error',

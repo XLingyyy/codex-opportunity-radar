@@ -11,7 +11,8 @@ import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { homedir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { homedir, hostname } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   Scheduler,
@@ -44,7 +45,7 @@ import {
   summarize,
   type Inventory,
 } from '../src/policy.js';
-import { capabilityGates } from '../src/probe.js';
+import { capabilityGates } from '@radar/contracts';
 import { classify, SandboxExecDenied } from '../src/protocol.js';
 import { attemptDirectory } from '../src/sandbox.js';
 import { StderrTail } from '../src/stderr.js';
@@ -1004,7 +1005,7 @@ describe.each([
           wait,
         );
         expect(alive(grandchild)).toBe(false);
-        expect(recovered.confirmedStopped(b)).toBe(true);
+        await vi.waitFor(() => expect(recovered.confirmedStopped(b)).toBe(true), wait);
       } finally {
         scheduler.close();
         writer.close();
@@ -1012,6 +1013,62 @@ describe.each([
     },
     25000,
   );
+  describe.runIf(process.platform === 'win32')('Windows job recovery', () => {
+    function recordOwner(pid: number) {
+      const launcher = new CodexWorkerLauncher({
+        workspace: root,
+        report: certifiedFixture,
+        endpoint: () => 'fixture',
+        settle: () => {},
+      });
+      const owners = join(root, 'owners');
+      const key = createHash('sha256')
+        .update(JSON.stringify([binding.workspace_id, binding.run_id, binding.attempt_id]))
+        .digest('hex');
+      const path = join(owners, key + '.json');
+      const receipt = join(owners, randomUUID() + '.exit');
+      const owner = { host: hostname(), stopped: false, pid, receipt };
+      writeFileSync(path, JSON.stringify(owner));
+      return { launcher, owner, path, receipt };
+    }
+
+    it('honors a matching job exit receipt after its numerical PID is reused', () => {
+      const { launcher, receipt } = recordOwner(process.pid);
+      expect(launcher.confirmedStopped(binding)).toBe(false);
+      writeFileSync(receipt, 'wrong owner');
+      expect(launcher.confirmedStopped(binding)).toBe(false);
+      writeFileSync(receipt, String(process.pid));
+      expect(launcher.confirmedStopped(binding)).toBe(true);
+    });
+
+    it('finishes its native query before confirming a recovered attempt has stopped', async () => {
+      const { launcher, owner, path, receipt } = recordOwner(process.pid);
+      writeFileSync(receipt + '.armed', String(owner.pid));
+      expect(launcher.confirmedStopped(binding)).toBe(false);
+      writeFileSync(path, JSON.stringify({ ...owner, stopped: true }));
+      const confirmedDuringQuery = launcher.confirmedStopped(binding);
+      await vi.waitFor(() => expect(readFileSync(receipt, 'utf8')).toBe(String(owner.pid)), {
+        timeout: 12000,
+      });
+      expect(confirmedDuringQuery).toBe(false);
+      expect(launcher.confirmedStopped(binding)).toBe(true);
+      expect(readdirSync(root).filter((name) => name.startsWith('.job-'))).toEqual([]);
+    }, 15000);
+
+    it('keeps a recovered empty job separate from a replacement owner', async () => {
+      const { launcher, owner, path, receipt } = recordOwner(process.pid);
+      writeFileSync(receipt + '.armed', String(owner.pid));
+      expect(launcher.confirmedStopped(binding)).toBe(false);
+      const replacement = { ...owner, receipt: join(root, 'owners', randomUUID() + '.exit') };
+      writeFileSync(path, JSON.stringify(replacement));
+      await vi.waitFor(() => expect(readFileSync(receipt, 'utf8')).toBe(String(owner.pid)), {
+        timeout: 12000,
+      });
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(replacement);
+      expect(launcher.confirmedStopped(binding)).toBe(false);
+    }, 15000);
+  });
+
   it('confirms cleanup from a fresh launcher after abrupt controller death', async () => {
     const controller = fork(
       resolve('packages/codex-backend/test/crash-controller.mjs'),
@@ -1036,9 +1093,30 @@ describe.each([
       expect(recovered.confirmedStopped(binding)).toBe(false);
       controller.kill('SIGKILL');
       await closed;
-      await vi.waitFor(() => expect(recovered.confirmedStopped(binding)).toBe(true), {
-        timeout: 8000,
-      });
+      // The Windows monitor can take 10s to drain a job. Recovery can then spend
+      // up to another 10s obtaining independent confirmation from the kernel.
+      await vi
+        .waitFor(() => expect(recovered.confirmedStopped(binding)).toBe(true), {
+          timeout: 20000,
+        })
+        .catch((cause) => {
+          if (process.platform !== 'win32') throw cause;
+          const owners = join(root, 'owners');
+          const record = readdirSync(owners).find((f) => f.endsWith('.json'))!;
+          const owner = JSON.parse(readFileSync(join(owners, record), 'utf8'));
+          const matches = (path: string) =>
+            existsSync(path) && readFileSync(path, 'utf8') === String(owner.pid);
+          throw new Error(
+            'Windows recovery timed out ' +
+              JSON.stringify({
+                ownerPidAlive: alive(owner.pid),
+                descendantPidAlive: alive(pid),
+                armed: matches(owner.receipt + '.armed'),
+                exit: matches(owner.receipt),
+              }),
+            { cause },
+          );
+        });
       expect(alive(pid)).toBe(false);
       expect(recovered.confirmedStopped({ ...binding, attempt_id: 'unrecorded' })).toBe(false);
     } finally {
@@ -1047,7 +1125,7 @@ describe.each([
         await closed;
       }
     }
-  }, 25000);
+  }, 35000);
 
   it('skips private for a workspace under system temp', async () => {
     const tempWorkspace = join(fixture, 'temp', 'workspace');
@@ -1095,6 +1173,36 @@ describe.each([
       sandbox.close();
     }
   });
+  it('exposes verified capability flags to the scheduler after a cache refresh', () => {
+    const report = structuredClone(certifiedFixture);
+    const launcher = new CodexWorkerLauncher({
+      workspace: root,
+      report,
+      endpoint: () => 'unused',
+      settle: () => {},
+    });
+    expect(launcher.reviewCapability).toEqual(report.enabled);
+
+    launcher.updateCapability({
+      ...report,
+      checks: report.checks.filter((check) => check.name !== 'review_scope'),
+    });
+    expect(launcher.reviewCapability).toEqual({
+      analysis: true,
+      research: true,
+      independent_review: false,
+    });
+
+    launcher.updateCapability({
+      ...report,
+      enabled: { research: false, independent_review: true },
+    });
+    expect(launcher.reviewCapability).toEqual({ research: false, independent_review: true });
+
+    launcher.updateCapability({ ...report, enabled: undefined });
+    expect(launcher.reviewCapability).toBeUndefined();
+  });
+
   it('gates each stage on precisely its required checks', () => {
     const names = [
       'schema',

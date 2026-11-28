@@ -2,6 +2,7 @@ import data from '../../../fixtures/workbench.json' with { type: 'json' };
 import {
   capabilitySchema,
   eventPayloads,
+  currentEventVersion,
   runConfigSchema,
   newRun,
   type Envelope,
@@ -26,7 +27,7 @@ export function makeEvent(
     stream_id,
     seq,
     event_type: name,
-    event_version: name === 'AttemptSettled' ? 2 : 1,
+    event_version: currentEventVersion(name),
     recorded_at,
     causation_id: null,
     idempotency_key: 'mock/' + event_id,

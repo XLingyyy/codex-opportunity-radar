@@ -1,3 +1,4 @@
+import { decisionLabels, newRun, runConfigSchema, type Run } from '@radar/contracts';
 import type {
   RunConfig,
   Decision,
@@ -5,7 +6,7 @@ import type {
   ManualTaskView,
   ParameterSnapshot,
 } from '@radar/contracts';
-import { type Projection } from './projection.js';
+import type { Projection } from './projection.js';
 
 export class EconomicsError extends Error {}
 
@@ -34,6 +35,18 @@ export function requireLegacyEconomics(view: Projection, runId: string) {
     !view.economicsAttempts.get(runId)?.size
   )
     throw new EconomicsError('仅支持重算已有单位经济历史的旧运行');
+}
+export function recalculationParameters(view: Projection, run: Run, version: string | null) {
+  requireLegacyEconomics(view, run.run_id);
+  const id = run.config.opportunity_id;
+  if (
+    !id ||
+    !['awaiting-decision', 'completed'].includes(run.state) ||
+    run.research?.card?.launch?.d1.status !== 'completed'
+  )
+    throw new EconomicsError('运行需已到达待决策阶段且已完成公开调研');
+  checkParameterVersion(view, id, version);
+  return operatingParameters(view, id, version);
 }
 export function economicsHistory(view: Projection, runId: string) {
   if (!view.runs.has(runId)) throw new EconomicsError('找不到运行');
@@ -91,6 +104,31 @@ export function variantRun(view: Projection, runId: string, index: number) {
   };
   return { opportunity, config };
 }
+export function prepareRun(view: Projection, input: RunConfig | { runId: string; index: number }) {
+  if ('runId' in input) return variantRun(view, input.runId, input.index);
+  const config = runConfigSchema.parse(input);
+  if (config.mode === 'deep_dive') return { config, opportunity: undefined };
+  const opportunity = discoveryOpportunity(view, config.topic);
+  return { config: { ...config, opportunity_id: opportunity.opportunity_id }, opportunity };
+}
+
+export function scheduledRun(view: Projection, config: RunConfig, opportunity?: Opportunity) {
+  if (
+    opportunity &&
+    (config.opportunity_id !== opportunity.opportunity_id ||
+      view.opportunities.has(opportunity.opportunity_id) ||
+      [...view.opportunities.values()].some((o) => o.short_code === opportunity.short_code))
+  )
+    throw new Error('Invalid new opportunity');
+  if (config.mode === 'deep_dive' && !opportunity && !view.opportunities.has(config.opportunity_id))
+    throw new Error('Missing reference: ' + config.opportunity_id);
+  return newRun(
+    crypto.randomUUID(),
+    config.market === undefined ? { ...config, market: view.marketPreference } : config,
+    new Date().toISOString(),
+  );
+}
+
 export function opportunityDetail(view: Projection, id: string) {
   const opportunity = view.opportunities.get(id);
   if (!opportunity) return null;
@@ -106,7 +144,7 @@ export function decisionError(
   action: Decision['action'],
 ) {
   if (view.decisions.get(opportunity.opportunity_id)?.at(-1)?.action === action)
-    return '已登记为' + { approve: '批准', pause: '暂停', abandon: '放弃' }[action];
+    return '已登记为' + decisionLabels[action].action;
   if (
     action === 'approve' &&
     opportunity.latest_run_id &&

@@ -1,5 +1,6 @@
 import {
   addressedProposal,
+  decisionLabels,
   readSettlement,
   eventPayloads,
   failureDetails,
@@ -26,6 +27,9 @@ export {
   EconomicsError,
   checkParameterVersion,
   requireLegacyEconomics,
+  recalculationParameters,
+  scheduledRun,
+  prepareRun,
   discoveryOpportunity,
   variantRun,
   opportunityDetail,
@@ -34,10 +38,11 @@ export {
 import { operatingParameters } from './workbench.js';
 import { computeMetrics } from './metrics.js';
 export { economicsInputGuide } from './economics-inputs.js';
-export { computeMetrics } from './metrics.js';
+export { computeMetrics, economicsAvailability } from './metrics.js';
 import { intakeAssessment } from './assessment.js';
 export function emptyProjection() {
   return {
+    scheduledWorkspaceId: null as string | null,
     parameters: new Map<string, Map<string, ParameterSnapshot>>(),
     currentParameterVersion: new Map<string, string>(),
     recalculationReads: new Set<string>(),
@@ -210,6 +215,7 @@ export function project(view: Projection, event: Envelope): Projection {
           ? eventPayloads.RunScheduled.parse(event.payload)
           : null;
       const item = plan?.run ?? eventPayloads.RunCreated.parse(event.payload);
+      if (plan) view.scheduledWorkspaceId ??= plan.workspace_id;
       if (item.run_id !== event.stream_id || view.runs.has(item.run_id))
         throw new Error('Invalid run identity');
       if (plan?.new_opportunity) {
@@ -530,9 +536,7 @@ export function project(view: Projection, event: Envelope): Projection {
       const list = view.decisions.get(decision.opportunity_id) ?? [];
       list.push({ ...decision, event_id: event.event_id, recorded_at: event.recorded_at });
       view.decisions.set(decision.opportunity_id, list);
-      opportunity.status = { approve: '已批准试验', pause: '已暂停', abandon: '已放弃' }[
-        decision.action
-      ];
+      opportunity.status = decisionLabels[decision.action].status;
       opportunity.updated_at = event.recorded_at;
       const latest = opportunity.latest_run_id && view.runs.get(opportunity.latest_run_id);
       if (latest && latest.state === 'awaiting-decision') {

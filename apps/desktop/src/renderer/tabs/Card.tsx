@@ -1,11 +1,15 @@
 import { ArrowRight, Calendar, CircleAlert } from 'lucide-react';
-import type { RadarApi, Run } from '@radar/contracts';
+import type {
+  DecisionAction,
+  NumberRecord,
+  OpportunityCard,
+  RadarApi,
+  Run,
+} from '@radar/contracts';
 import { NUMBER_KIND } from '../labels';
 import { Chip, Empty } from '../ui';
 import type { TabId } from '../OpportunityView';
 import { BuyerMotives, CompliantVariants, TrendWindow, VetoNotice } from './Insights';
-
-type NumberRecord = NonNullable<NonNullable<Run['research']>['card']>['numbers'][number];
 
 const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
 
@@ -60,16 +64,14 @@ const DIMENSION_LABEL: Record<string, string> = {
   aftercare: '售后',
 };
 
-type Dimension = { tier: number | null; points: number | null; basis: string[]; reason: string };
-
 export function ScoreBreakdown({
   dimensions,
   deferred,
   basis,
 }: {
-  dimensions: Record<string, Dimension>;
+  dimensions: NonNullable<OpportunityCard['dimensions']>;
   deferred: string[];
-  basis?: { earned: number; possible: number };
+  basis?: OpportunityCard['score_basis'];
 }) {
   return (
     <>
@@ -117,8 +119,8 @@ export function CardTab({
   run: Run;
   title: string;
   canApprove: boolean;
-  currentDecision: 'approve' | 'pause' | 'abandon' | null;
-  onDecision: (a: 'approve' | 'pause' | 'abandon') => void;
+  currentDecision: DecisionAction | null;
+  onDecision: (a: DecisionAction) => void;
   onTab: (t: TabId) => void;
   onOpenOpportunity: (opportunityId: string) => void;
 }) {

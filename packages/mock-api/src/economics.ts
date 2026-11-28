@@ -1,7 +1,8 @@
-import rulesData from '../../core/rules/default-v1.json' with { type: 'json' };
-import currentRulesData from '../../core/rules/default-v2.json' with { type: 'json' };
+import rulesData from '@radar/core/rules/default-v1.json' with { type: 'json' };
+import currentRulesData from '@radar/core/rules/default-v2.json' with { type: 'json' };
 import research from '../../../fixtures/economics-research.json' with { type: 'json' };
 import {
+  stageForRole,
   roleArtifactSchema,
   rulesSchema,
   type Artifact,
@@ -10,7 +11,7 @@ import {
   type Run,
   type LaunchEconomicsD2,
 } from '@radar/contracts';
-import { computeMetrics, economicsInputGuide } from '@radar/core/projection';
+import { economicsAvailability, economicsInputGuide } from '@radar/core/projection';
 
 type Emit = (stream: string, type: EventName, payload: unknown) => { event_id: string };
 const legacyRules = rulesSchema.parse(rulesData);
@@ -28,17 +29,10 @@ export function settle(
 ) {
   const attempt_id = crypto.randomUUID();
   const variant = artifact.role === 'researcher' ? artifact.variant : undefined;
-  const stage = {
-    host: 'roundtable',
-    reviewer: 'blind-review',
-    editor: 'digesting',
-    researcher: 'launch-research',
-    surfer: 'surfing',
-  } as const;
   const binding = {
     workspace_id: 'synthetic',
     run_id: run.run_id,
-    stage_id: stage[artifact.role],
+    stage_id: stageForRole[artifact.role],
     role: artifact.role,
     ...(variant && { variant }),
     worker_id: variant ?? artifact.role,
@@ -90,9 +84,7 @@ export function simulateEconomics(
     notes: [],
     missing_user_inputs: [],
   };
-  const metrics = computeMetrics(output, !!snapshot.params.length);
-  output.missing_user_inputs = [...new Set(metrics.flatMap((m) => m.missing_inputs))];
-  if (!output.missing_user_inputs.length) output.status = 'completed';
+  Object.assign(output, economicsAvailability(output, !!snapshot.params.length));
   const { attempt_id } = settle(
     emit,
     run,

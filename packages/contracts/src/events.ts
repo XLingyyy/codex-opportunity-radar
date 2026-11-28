@@ -78,4 +78,8 @@ export const eventPayloads = {
   }),
 };
 export type EventName = keyof typeof eventPayloads;
+
+export function currentEventVersion(name: string) {
+  return name === 'AttemptSettled' ? 2 : 1;
+}
 export type Gap = z.infer<typeof gapSchema>;

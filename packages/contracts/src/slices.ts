@@ -1,5 +1,5 @@
-import { channel, queryRole } from './roles/index.js';
-import type { DiscoveryLens } from './domain.js';
+import { queryRole } from './roles/index.js';
+import { channel, type DiscoveryLens } from './domain.js';
 const channels = {
   forum: '论坛',
   marketplace: '交易平台',

@@ -7,7 +7,7 @@
     "outDir": "dist",
     "tsBuildInfoFile": "dist/build.tsbuildinfo"
   },
-  "include": ["src/**/*.ts", "../../fixtures/*.json", "../core/rules/*.json"],
+  "include": ["src/**/*.ts", "../../fixtures/*.json"],
   "references": [
     {
       "path": "../contracts"

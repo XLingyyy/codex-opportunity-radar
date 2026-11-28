@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { CircleAlert, CircleCheck } from 'lucide-react';
 import {
   runConfigSchema,
+  capabilityEnabled,
   type CapabilityReport,
+  type DiscoveryLens,
   type MarketPreference,
   type Opportunity,
   type RadarApi,
@@ -24,10 +26,7 @@ export interface NewRunPreset {
   opportunityId: string | null;
 }
 
-type Profiles = Record<
-  (typeof ROLE_ORDER)[number],
-  { model: string; reasoning: (typeof REASONING_OPTIONS)[number] }
->;
+type Profiles = RunConfigInput['profiles'];
 
 const DEFAULT_PROFILES: Profiles = {
   surfer: { model: 'gpt-6.2-sol', reasoning: 'medium' },
@@ -40,7 +39,8 @@ const DEFAULT_PROFILES: Profiles = {
 function capabilityState(report: CapabilityReport | null) {
   if (!report) return null;
   const failed = report.checks.filter((c) => c.result === 'fail' || c.result === 'failed');
-  const research = report.enabled?.research ?? failed.length === 0;
+  // Historical demo reports contain display labels and predate the enabled flags.
+  const research = report.enabled ? capabilityEnabled(report, 'research') : failed.length === 0;
   const isPass = (re: RegExp) =>
     report.checks.some((c) => re.test(c.name) && (c.result === 'pass' || c.result === 'passed'));
   return {
@@ -48,7 +48,7 @@ function capabilityState(report: CapabilityReport | null) {
     summary: [
       ['只读隔离', isPass(/写隔离|^write$/)],
       ['提交通道', isPass(/提交通道|^submit$/)],
-      ['盲审隔离', isPass(/盲审/)],
+      ['盲审隔离', isPass(/盲审|^review_scope$/)],
     ] as const,
     failed,
   };
@@ -74,7 +74,7 @@ export function NewRunDialog({
     preset.opportunityId ?? opportunities[0]?.opportunity_id ?? '',
   );
   const [topic, setTopic] = useState('');
-  const [lens, setLens] = useState<'combined' | 'trend' | 'demand'>('combined');
+  const [lens, setLens] = useState<DiscoveryLens>('combined');
   // default: inherit the workspace preference; custom: override for this run; none: no market.
   const [marketMode, setMarketMode] = useState<'default' | 'custom' | 'none'>('default');
   const [workspaceMarket, setWorkspaceMarket] = useState<MarketPreference | null>(null);

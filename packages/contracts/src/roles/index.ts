@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  channel,
   claimSchema,
   claimStatus,
   count,
@@ -13,7 +14,6 @@ import {
 
 const object = z.strictObject;
 const list = <T extends z.ZodType>(item: T, max = 32) => z.array(item).max(max);
-export const channel = z.enum(['forum', 'marketplace', 'official', 'community', 'publication']);
 export const queryRole = z.enum([
   'explicit_buyer',
   'pain',

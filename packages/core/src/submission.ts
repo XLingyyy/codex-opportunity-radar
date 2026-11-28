@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {
   bindingSchema,
+  stageForRole,
   evidenceAckSchema,
   toolInputs,
   type Tool,
@@ -10,6 +11,7 @@ import {
   type Json,
 } from '@radar/contracts';
 import { emptyProjection, mustGet, project, workerKey } from './projection.js';
+import { followEvents } from './read-model.js';
 import { scopedKey, type EventStore } from './store.js';
 import { snapshotItem } from './research.js';
 import { publicSourceUrl } from './url.js';
@@ -19,6 +21,35 @@ const types = {
   report_gap: 'GapReported',
   request_finish: 'FinishRequested',
 } as const;
+const submissionTypes = new Set<string>(Object.values(types));
+const rateLimit = 30;
+
+export function followSubmissions(store: EventStore) {
+  return followEvents(
+    store,
+    () => ({
+      view: emptyProjection(),
+      timestamps: new Map<string, number[]>(),
+    }),
+    (state, events) => {
+      for (const event of events) {
+        project(state.view, event);
+        if (!submissionTypes.has(event.event_type)) continue;
+        const owner = (event.payload as { binding: Binding }).binding;
+        if (owner.run_id !== event.stream_id) continue;
+        const key = workerKey(owner);
+        const times = state.timestamps.get(key) ?? [];
+        times.push(Date.parse(event.recorded_at));
+        // The greatest 30 timestamps answer the threshold test even if the clock moved back.
+        times.sort((a, b) => a - b);
+        if (times.length > rateLimit) times.shift();
+        state.timestamps.set(key, times);
+      }
+      return state;
+    },
+  );
+}
+
 function receipt(event: Envelope) {
   return event.event_type === 'EvidenceSubmitted'
     ? evidenceAckSchema.parse({
@@ -36,6 +67,7 @@ function receipt(event: Envelope) {
 
 export function callTool(
   store: EventStore,
+  read: ReturnType<typeof followSubmissions>,
   identity: Binding,
   tool: Tool,
   raw: unknown,
@@ -46,7 +78,7 @@ export function callTool(
   if (Buffer.byteLength(JSON.stringify(raw) ?? '', 'utf8') > 16_384)
     throw new Error('Submission too large');
   const args = toolInputs[tool].parse(raw);
-  const view = store.replay(project, emptyProjection());
+  const { view, timestamps } = read();
   const lease = view.leases.get(workerKey(binding));
   if (!isDeepStrictEqual(lease, binding)) throw new Error('Missing or stale worker lease');
   const run = mustGet(view.runs, binding.run_id);
@@ -60,20 +92,13 @@ export function callTool(
       throw new Error('Unknown evidence reference');
     return obs;
   }
-  const stages = {
-    surfer: 'surfing',
-    researcher: 'launch-research',
-    host: 'roundtable',
-    reviewer: 'blind-review',
-    editor: 'digesting',
-  };
   const recalculationRead =
     tool === 'read_evidence' &&
     binding.variant === 'd2' &&
     view.recalculationReads.has(binding.attempt_id) &&
     ['awaiting-decision', 'completed'].includes(run.state);
   if (
-    stages[binding.role] !== binding.stage_id ||
+    stageForRole[binding.role] !== binding.stage_id ||
     (!recalculationRead &&
       (run.stages[binding.stage_id] !== 'running' ||
         run.state !== (binding.role === 'reviewer' ? 'roundtable' : binding.stage_id)))
@@ -96,7 +121,7 @@ export function callTool(
         !isDeepStrictEqual(view.attemptBindings.get(binding.attempt_id), binding))
     )
       throw new Error('Unknown evidence reference');
-    return snapshotItem(readEvidence(args.id));
+    return structuredClone(snapshotItem(readEvidence(args.id)));
   }
   if (tool === 'read_evidence' || 'id' in args) throw new Error('Invalid read arguments');
   if (binding.role !== 'surfer' && !(binding.variant === 'd1' && tool !== 'request_finish'))
@@ -118,18 +143,9 @@ export function callTool(
       throw new Error('Idempotency conflict');
     return receipt(prior);
   }
-  // Count durable submissions so reconnecting a stdio client cannot reset its allowance.
-  const recent = store.readFrom(1).filter((event) => {
-    if (
-      event.stream_id !== binding.run_id ||
-      !Object.values<string>(types).includes(event.event_type) ||
-      Date.parse(event.recorded_at) <= now - 60_000
-    )
-      return false;
-    const owner = (event.payload as { binding: Binding }).binding;
-    return workerKey(owner) === workerKey(binding);
-  });
-  if (recent.length >= 30) throw new Error('Submission rate limit reached');
+  const times = timestamps.get(workerKey(binding));
+  if (times?.length === rateLimit && times[0]! > now - 60_000)
+    throw new Error('Submission rate limit reached');
   const payload =
     tool === 'submit_evidence'
       ? { binding, model_proposal: submission, received_at: new Date(now).toISOString() }

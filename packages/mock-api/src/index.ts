@@ -1,31 +1,28 @@
 import {
-  newRun,
   parameterSnapshotSchema,
   externalUrlSchema,
   type WorkspaceInfo,
   decisionSchema,
   materialSchema,
   marketPreferenceSchema,
-  runConfigSchema,
   type Envelope,
   type EventName,
   type RadarApi,
   type RunConfig,
-  type Opportunity,
 } from '@radar/contracts';
 import {
   emptyProjection,
   operatingParameters,
   checkParameterVersion,
-  requireLegacyEconomics,
+  recalculationParameters,
   economicsHistory,
   decisionError,
   mustGet,
   project,
   opportunityDetail,
   manualTasks,
-  discoveryOpportunity,
-  variantRun,
+  scheduledRun,
+  prepareRun,
 } from '@radar/core/projection';
 import {
   capability,
@@ -120,9 +117,9 @@ export function createMockApi(intervalMs = 1000): RadarApi {
         break;
     }
   }
-  function schedule(config: RunConfig, opportunity?: Opportunity) {
-    if (config.market === undefined) config.market = view.marketPreference;
-    const run = newRun(crypto.randomUUID(), config, new Date().toISOString());
+  function schedule(input: RunConfig | { runId: string; index: number }) {
+    const { config, opportunity } = prepareRun(view, input);
+    const run = scheduledRun(view, config, opportunity);
     emit(run.run_id, 'RunScheduled', {
       ...(opportunity && { new_opportunity: opportunity }),
       initial_rules: currentPin,
@@ -156,20 +153,8 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     },
     async recalculateEconomics(id, version) {
       const run = getRun(id);
-      requireLegacyEconomics(view, id);
-      if (
-        !run.config.opportunity_id ||
-        !['awaiting-decision', 'completed'].includes(run.state) ||
-        run.research?.card?.launch?.d1.status !== 'completed'
-      )
-        throw new Error('运行需已到达待决策阶段且已完成公开调研');
-      checkParameterVersion(view, run.config.opportunity_id, version);
-      return simulateEconomics(
-        emit,
-        run,
-        operatingParameters(view, run.config.opportunity_id),
-        economicsHistory(view, id).length + 1,
-      );
+      const parameters = recalculationParameters(view, run, version);
+      return simulateEconomics(emit, run, parameters, economicsHistory(view, id).length + 1);
     },
     async getWorkspace() {
       return { ...current };
@@ -221,17 +206,10 @@ export function createMockApi(intervalMs = 1000): RadarApi {
       return structuredClone(view.runs.get(id) ?? null);
     },
     async createVariantRun(runId, index) {
-      const { config, opportunity } = variantRun(view, runId, index);
-      return schedule(config, opportunity);
+      return schedule({ runId, index });
     },
     async createRun(input) {
-      const config = runConfigSchema.parse(input);
-      if (config.mode === 'deep_dive') {
-        mustGet(view.opportunities, config.opportunity_id);
-        return schedule(config);
-      }
-      const opportunity = discoveryOpportunity(view, config.topic);
-      return schedule({ ...config, opportunity_id: opportunity.opportunity_id }, opportunity);
+      return schedule(input);
     },
     async retryStage(id) {
       getRun(id);

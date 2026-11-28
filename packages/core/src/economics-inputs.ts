@@ -43,6 +43,19 @@ export function evidenceNumber(candidate: Candidate, text: string) {
   return false;
 }
 
+export function quotedPrice(evidence: { evidence_id: string; excerpt: string }, value: number) {
+  for (const conversion of [null, ...Object.keys(conversions)]) {
+    const candidate: Candidate = {
+      source: 'evidence',
+      ref: evidence.evidence_id,
+      value,
+      unit: 'fen',
+      conversion,
+    };
+    if (evidenceNumber(candidate, evidence.excerpt)) return candidate;
+  }
+}
+
 // Bind pins to their named input as well as their value. Only the wire unit of
 // the hourly reference differs from its pinned unit.
 export function pinnedCandidate(input: string, rules: Rules): Candidate | undefined {
@@ -85,19 +98,8 @@ export function economicsInputGuide(
       const cited = evidence.find((e) => e.evidence_id === ref);
       if (!cited || priceOptions.some((p) => p.ref === ref && p.value === record.estimate))
         continue;
-      for (const conversion of [null, ...Object.keys(conversions)]) {
-        const candidate: Candidate = {
-          source: 'evidence',
-          ref,
-          value: record.estimate,
-          unit: 'fen',
-          conversion,
-        };
-        if (evidenceNumber(candidate, cited.excerpt)) {
-          priceOptions.push(candidate);
-          break;
-        }
-      }
+      const candidate = quotedPrice(cited, record.estimate);
+      if (candidate) priceOptions.push(candidate);
     }
   }
   return {

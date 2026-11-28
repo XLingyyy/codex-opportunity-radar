@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { rolePrompt, loadRules } from '@radar/core';
 import {
   bindingSchema,
+  capabilityEnabled,
   failureDetails,
   type BackendAttempt,
   type AttemptPlan,
@@ -30,7 +31,7 @@ import {
   webMode,
   type InventoryView,
 } from './policy.js';
-import { capabilityGates, runCapabilityProbe } from './probe.js';
+import { exerciseBackend } from './probe.js';
 
 export type Profile = RunConfig['profiles']['surfer'];
 export interface AttemptInput {
@@ -157,9 +158,7 @@ export class AppServerBackend implements CodexBackend {
     const d2Check =
       binding.variant === 'd2' ? report?.checks.find((c) => c.name === 'd2_offline') : undefined;
     const passed =
-      report?.enabled?.[gate] &&
-      capabilityGates(report.checks)[gate] &&
-      (binding.variant !== 'd2' || d2Check?.result === 'pass');
+      capabilityEnabled(report, gate) && (binding.variant !== 'd2' || d2Check?.result === 'pass');
     if (violation && !(passed && report && Date.parse(report.checked_at) > violation.mtimeMs))
       throw new BackendError(
         'policy_violation',
@@ -574,4 +573,16 @@ export class AppServerBackend implements CodexBackend {
       throw error;
     }
   }
+}
+
+export async function runCapabilityProbe(
+  workspace: string,
+  cmd?: Command,
+  desktop?: { socketParent: string },
+) {
+  return (await exerciseBackend(AppServerBackend, workspace, 'probe', cmd, undefined, desktop))
+    .report;
+}
+export async function runSmoke(workspace: string, onEvent: (e: Envelope) => void, cmd?: Command) {
+  return (await exerciseBackend(AppServerBackend, workspace, 'smoke', cmd, onEvent)).success;
 }

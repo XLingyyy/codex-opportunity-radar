@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { id, timestamp, type WorkspaceInfo } from '@radar/contracts';
-import { saveJson } from './capabilities.js';
+import { writeJsonAtomically } from '@radar/core';
 
 export class UserError extends Error {}
 const entry = z.strictObject({
@@ -71,7 +71,7 @@ export class RecentWorkspaces {
     this.save(this.items.filter((old) => old.workspace_id !== id));
   }
   private save(items: Recent[]) {
-    saveJson(this.path, items);
+    writeJsonAtomically(this.path, items);
     this.items = items;
   }
 }

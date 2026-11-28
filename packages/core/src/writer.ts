@@ -14,10 +14,11 @@ import {
 } from '@radar/contracts';
 import { encodeFrame, receiveFrame, requestSchema, ipcVersion } from '@radar/contracts/ipc';
 import { JsonlEventStore, type Append, type EventStore } from './store.js';
-import { callTool } from './submission.js';
-import { workerKey, emptyProjection, project } from './projection.js';
+import { callTool, followSubmissions } from './submission.js';
+import { workerKey } from './projection.js';
 
 export class WorkspaceWriter implements EventStore {
+  private readonly readSubmissions = followSubmissions(this);
   private readonly tokens = new Map<string, Binding>();
   private readonly sockets = new Set<Socket>();
   private server?: Server;
@@ -78,7 +79,7 @@ export class WorkspaceWriter implements EventStore {
     if (this.closed) throw new Error('Writer closed');
     const binding = bindingSchema.parse(identity);
     const key = workerKey(binding);
-    const view = this.replay(project, emptyProjection());
+    const { view } = this.readSubmissions();
     if (!view.runs.has(binding.run_id)) throw new Error('Unknown run');
     const prior = view.leases.get(key);
     if (prior && prior.lease_generation >= binding.lease_generation)
@@ -103,7 +104,7 @@ export class WorkspaceWriter implements EventStore {
   submit(token: string, tool: Tool, args: unknown) {
     const binding = this.tokens.get(token);
     if (!binding) throw new Error('Invalid or stale attempt token');
-    return callTool(this, binding, tool, args);
+    return callTool(this, this.readSubmissions, binding, tool, args);
   }
   async listen(socketParent = this.directory) {
     if (this.closed || this.server) throw new Error('Writer closed or already listening');

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { resolve, parse, join, dirname } from 'node:path';
-import { runCapabilityProbe, runSmoke } from './probe.js';
+import { runCapabilityProbe, runSmoke } from './backend.js';
 const [mode, flag, directory, ...extra] = process.argv.slice(2);
 if ((mode !== 'probe' && mode !== 'smoke') || flag !== '--workspace' || !directory || extra.length)
   throw new Error('Expected probe|smoke --workspace <empty temporary directory>');

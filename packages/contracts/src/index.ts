@@ -1,6 +1,7 @@
 export * from './domain.js';
 export * from './operating-parameters.js';
 export * from './failure.js';
+export * from './capabilities.js';
 export * from './api.js';
 export * from './desktop-ipc.js';
 export * from './events.js';

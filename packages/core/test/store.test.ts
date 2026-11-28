@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import expected from '../../../fixtures/projection-expected.json' with { type: 'json' };
 import { fixtureEvents } from '@radar/mock-api';
-import { WorkspaceWriter, emptyProjection, project } from '@radar/core';
+import { WorkspaceWriter, emptyProjection, project, followProjection } from '@radar/core';
 
 let dir: string;
 let store: WorkspaceWriter;
@@ -102,6 +102,14 @@ it('repairs a lagging manifest; refuses missing committed records and future for
   writeFileSync(path, JSON.stringify({ ...manifest, last_committed_seq: 2 }));
   expect(() => WorkspaceWriter.open(dir)).toThrow(/missing/);
 });
+it('never exposes a partially advanced view after a rejected durable event', () => {
+  const read = followProjection(store);
+  expect(read().runs.size).toBe(0);
+  store.append(entry);
+  expect(() => read()).toThrow(/Unsupported event/);
+  expect(() => read()).toThrow(/Unsupported event/);
+});
+
 it('rebuilds the seven-screen fixture from persisted events against independent expected values', () => {
   for (const { stream_id, event_type, idempotency_key, payload } of fixtureEvents())
     store.append({ stream_id, event_type, idempotency_key, payload });

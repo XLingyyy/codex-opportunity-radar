@@ -1,5 +1,5 @@
 import { runSchema, type Run } from './api.js';
-import type { RunConfig } from './domain.js';
+import { stage, type RunConfig } from './domain.js';
 import { assignment } from './slices.js';
 const zero = { sources: 0, channels: 0, buyers: 0, counterevidence: 0 };
 export function newRun(run_id: string, config: RunConfig, started_at: string): Run {
@@ -17,14 +17,7 @@ export function newRun(run_id: string, config: RunConfig, started_at: string): R
     config: lens ? { ...config, discovery_lens: lens } : config,
     started_at,
     state: 'planned',
-    stages: {
-      surfing: 'pending',
-      roundtable: 'pending',
-      'blind-review': 'pending',
-      digesting: 'pending',
-      'launch-research': 'pending',
-      'awaiting-decision': 'pending',
-    },
+    stages: Object.fromEntries(stage.options.map((id) => [id, 'pending'])),
     coverage: zero,
     surf_result: null,
     elapsed_seconds: 0,
