@@ -160,13 +160,15 @@ it('tracks gaps and completion requests without advancing the stage; rejects cro
     /reference/,
   );
 });
-it('rebuilds the rolling window on reopen and releases exactly the expiring slot', () => {
+it('rebuilds the rolling window on reopen and expires the oldest timestamp after a clock rollback', () => {
   const start = Date.UTC(2030, 0, 1);
   vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(start);
-  submit(proposal);
   vi.setSystemTime(start + 1000);
-  for (let i = 1; i < 30; i++) submit({ ...proposal, idempotency_key: 'recent-' + i });
+  submit(proposal);
+  vi.setSystemTime(start);
+  submit({ ...proposal, idempotency_key: 'oldest' });
+  vi.setSystemTime(start + 1000);
+  for (let i = 2; i < 30; i++) submit({ ...proposal, idempotency_key: 'recent-' + i });
   store.close();
   store = WorkspaceWriter.open(dir);
   token = store.grant({ ...binding, attempt_id: 'renewed', lease_generation: 2 });
