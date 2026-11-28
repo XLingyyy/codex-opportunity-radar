@@ -454,6 +454,7 @@ export function project(view: Projection, event: Envelope): Projection {
           event.event_id,
           event.recorded_at,
           view.reviewModes.get(binding.attempt_id) ?? 'ordinary',
+          binding.attempt_id,
         );
         run().research = projectResearch(run(), r);
       }
@@ -507,10 +508,11 @@ export function project(view: Projection, event: Envelope): Projection {
     }
     case 'GapReported': {
       const { binding, submission } = eventPayloads.GapReported.parse(event.payload);
-      if (submission.evidence_refs.length) {
-        const r = mustGet(view.results, event.stream_id);
-        (r.gapRefs ??= new Map()).set(run().gaps.length, submission.evidence_refs);
-      }
+      const r = mustGet(view.results, event.stream_id);
+      (r.gapSources ??= new Map()).set(run().gaps.length, {
+        attempt_id: binding.attempt_id,
+        evidence_refs: submission.evidence_refs,
+      });
       run().gaps.push({
         description: submission.message,
         worker_id: binding.worker_id,

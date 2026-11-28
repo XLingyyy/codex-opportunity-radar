@@ -12,8 +12,8 @@ import {
 import { scoreOpportunity } from './scoring.js';
 import { computeMetrics } from './metrics.js';
 export interface Results {
-  blockedPages?: string[];
-  gapRefs?: Map<number, string[]>;
+  blockedPages?: Map<string, string[]>;
+  gapSources?: Map<number, { attempt_id: string; evidence_refs: string[] }>;
   pin?: { rules: Rules; rules_version: string };
   snapshot?: { id: string; at: string };
   host?: { output: HostOutput; result: string };
@@ -30,16 +30,15 @@ export function register(
   result: string,
   at: string,
   mode: 'ordinary' | 'independent',
+  attemptId: string,
 ) {
   switch (artifact.role) {
     case 'surfer':
       if (artifact.output.blocked_sources.length)
-        results.blockedPages = [
-          ...new Set([
-            ...(results.blockedPages ?? []),
-            ...artifact.output.blocked_sources.map((p) => p.locator),
-          ]),
-        ];
+        (results.blockedPages ??= new Map()).set(
+          attemptId,
+          artifact.output.blocked_sources.map((p) => p.locator),
+        );
       break;
     case 'host':
       results.host = { output: artifact.output, result };

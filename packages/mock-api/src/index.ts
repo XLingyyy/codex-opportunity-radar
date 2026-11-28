@@ -171,8 +171,8 @@ export function createMockApi(intervalMs = 1000): RadarApi {
     JSON.stringify({
       format_version: 1,
       request_id: example.request_id,
-      answers: example.questions.map((q, i) =>
-        i
+      answers: example.questions.map((q) =>
+        q.origin !== 'reported_gap' || !q.return_fields.includes('platform_counter')
           ? {
               question_id: q.question_id,
               status: 'not_found',

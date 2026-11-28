@@ -306,6 +306,9 @@ describe('renderer with the synthetic mock API', () => {
       window.location.hash = '#op/OR-7E09/relay/RUN-T09-RELAY';
       render(<App />);
       expect(await screen.findByText('待导入')).toBeTruthy();
+      // The subject is shown once; questions show only the fact to check.
+      expect(screen.getByText('调研对象')).toBeTruthy();
+      expect(screen.queryByText(/请查找能核对下列事实/)).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: '复制提示词' }));
       expect(await screen.findByText(/已复制/)).toBeTruthy();
       expect(copied).toHaveLength(1);

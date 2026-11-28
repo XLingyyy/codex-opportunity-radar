@@ -213,8 +213,9 @@ it('pins observable gaps and the copyable template on the request stream across 
   const original = scheduler.inspect('ws', parent).run;
   const intake = relayIntake();
   const request = intake.generate(parent);
-  expect(request.questions[0]).toMatchObject({
-    question_id: 'Q1',
+  expect(request.questions.slice(0, 2).map((q) => q.origin)).toEqual(['card_gap', 'cheapest_test']);
+  expect(request.questions[2]).toMatchObject({
+    question_id: 'Q3',
     origin: 'reported_gap',
     suggested_urls: [page],
     return_fields: expect.arrayContaining(['platform_counter']),
@@ -235,6 +236,68 @@ it('pins observable gaps and the copyable template on the request stream across 
   expect(listRelayRequests(view, { run_id: parent })).toEqual([request]);
   expect(listRelayRequests(view, { opportunity_id: request.opportunity_id })).toEqual([request]);
   expect(view.runs.get(parent)).toEqual(original);
+});
+it('reopens a previously issued v1 request verbatim and admits a v1 reply against its original question IDs', () => {
+  const { parent } = completedRelaySource();
+  const before = scheduler.inspect('ws', parent);
+  const id = randomUUID();
+  const historic: RelayRequest = {
+    format_version: 1,
+    request_id: id,
+    run_id: parent,
+    opportunity_id: before.run.config.opportunity_id!,
+    source_snapshot_id: before.snapshot!.evidence_snapshot_id,
+    source_content_hash: before.snapshot!.content_hash,
+    subject: '开放发现 · 2026-11-28',
+    questions: ['付款人数', '公开价格'].map((field, i) => ({
+      question_id: 'Q' + (i + 1),
+      find: '查找' + field,
+      why: '同一条旧缺口',
+      origin: 'reported_gap',
+      origin_ref: 'gap-1',
+      suggested_urls: ['https://weibo.com/'],
+      return_fields: [i ? 'price' : 'platform_counter'],
+    })),
+    prompt: '旧模板签发的原文，{{request_json}} 也属于已保存的文本。',
+  };
+  writer.append({
+    stream_id: id,
+    event_type: 'RelayRequested',
+    idempotency_key: id,
+    payload: historic,
+  });
+  restart();
+  const intake = relayIntake();
+  const [saved] = listRelayRequests(followProjection(writer)(), { run_id: parent });
+  expect(saved).toMatchObject({ ...historic, status: 'pending' });
+  expect(intake.generate(parent)).toEqual(saved);
+  const prefix = writer.readFrom(1);
+  const preview = intake.preview(
+    id,
+    JSON.stringify({
+      format_version: 1,
+      request_id: id,
+      answers: [
+        { question_id: 'Q2', status: 'not_found', reason: '无公开价格' },
+        { question_id: 'Q1', status: 'found', observations: [relayRow] },
+      ],
+    }),
+  );
+  if (!preview.ok) throw new Error(JSON.stringify(preview.errors));
+  expect(writer.readFrom(1)).toEqual(prefix);
+  const child = intake.confirm(id, preview.preview_id, ['Q1.1']);
+  expect(child.evidence.at(-1)?.external_relay).toMatchObject({
+    request_id: id,
+    question_id: 'Q1',
+    max_evidence_level: 'E2',
+  });
+  expect(scheduler.inspect('ws', parent)).toEqual(before);
+  expect(events('RelayRequested').map((e) => e.payload)).toEqual([historic]);
+  expect(listRelayRequests(followProjection(writer)(), { run_id: parent })[0]).toMatchObject({
+    ...historic,
+    status: 'completed',
+    new_run_id: child.run_id,
+  });
 });
 it('rejects malformed, out-of-scope, private or fabricated relay fields without any durable side effects', () => {
   const { parent } = completedRelaySource();

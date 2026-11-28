@@ -28,7 +28,7 @@ flowchart LR
 | 所有者 | 稳定入口与职责 | 修改时的契约 |
 | --- | --- | --- |
 | `packages/contracts` | 包主入口提供 Zod 模式、事件载荷、角色输出、运行配置和 `RadarApi`。`/ipc` 提供本地二进制帧协议。 | 领域契约可在浏览器使用。只有帧编码依赖 Node。旧日志按事件版本读取。 |
-| `packages/core` | `WorkspaceWriter` 管持久化和租约，`Scheduler` 管预算、恢复与阶段推进，`/projection` 提供可在浏览器执行的读模型。 | 业务运算由投影、证据、评分和输出验证代码拥有。落地输出校验位于 `research-validation.ts`，其余角色和通用校验流水线位于 `validation.ts`。补证问题选择、会话预览、子运行重放分别由 `relay-request.ts`、`relay-import.ts`、`relay-run.ts` 负责。真实适配器和用户界面通过公开入口使用这些规则。 |
+| `packages/core` | `WorkspaceWriter` 管持久化和租约，`Scheduler` 管预算、恢复与阶段推进，`/projection` 提供可在浏览器执行的读模型。 | 业务运算由投影、证据、评分和输出验证代码拥有。落地输出校验位于 `research-validation.ts`，其余角色和通用校验流水线位于 `validation.ts`。补证选题与机会描述在 `relay-questions.ts`，请求封装、会话预览、子运行重放分别在 `relay-request.ts`、`relay-import.ts`、`relay-run.ts`。真实适配器和用户界面通过公开入口使用这些规则。 |
 | `packages/codex-backend` | `CodexWorkerLauncher`、`AppServerBackend`、探针与进程所有权。协议按 CLI 版本选择。通过 `@radar/gateway/stdio` 解析子进程入口。 | 契约包的 `capabilityGates` 从检查明细推导能力，`capabilityEnabled` 同时核对报告开关和明细。桌面与后端共用判定。后端另核对该次尝试的约束。已登记的两份协议快照各自对应真实版本。 |
 | `packages/gateway` | MCP 工具目录与 `forwardTool`，将角色请求交给本地 writer。 | 权限、幂等和持久回执由 writer 验证。网关不持有业务状态。 |
 | `packages/mock-api` | `createMockApi` 与固定演示数据，运行在开发预览与测试中。 | 回放走真实投影，合成执行和计时归演示包，固定规则通过 `@radar/core/rules/*.json` 读取。 |
@@ -46,7 +46,7 @@ flowchart LR
 | --- | --- | --- |
 | 机会、配置快照、证据、结算、人工决定、经营参数版本 | 独占 writer 追加的 `events.jsonl` | `store.ts` 负责序号、幂等、刷盘与损坏尾部隔离。`manifest.json` 记录兼容版本和已提交位置。 |
 | 阶段、机会状态、卡片、材料、最近决定 | `project` 的事件归约 | `role-data.ts` 组装研究结果，`scoring.ts` 按固定规则计算得分及推荐资格，`workbench.ts` 提供查询。重开工作区由日志重建。 |
-| 补证请求、转交来源与子运行 | 请求自身事件流的 `RelayRequested` 固定问题、原快照编号与摘要及整段提示词。子运行的 `RunScheduled.relay_import` 一次提交选中观察、请求完成和新运行。 | 预览号仅在打开的工作区会话中有效。确认后调度器从原快照和选中观察冻结新摘要，再向圆桌和盲审签发租约。读模型用 `external_relay` 和 `relay_evidence_ids` 追溯材料，`assessment.ts` 与角色输出校验执行等级上限。 |
+| 补证请求、转交来源与子运行 | 请求自身事件流的 `RelayRequested` 固定主题、问题、原快照编号和摘要，以及完整提示词。重开工作区或取回待处理请求时直接读取已签发的 v1 载荷。子运行的 `RunScheduled.relay_import` 一次提交选中观察、请求完成和新运行。 | 缺口的证据编号和同次尝试报告的受阻页面由运行事件还原，供新请求选页。预览号仅在当前会话有效。确认后调度器冻结新摘要，再向圆桌和盲审签发租约。读模型用 `external_relay` 和 `relay_evidence_ids` 追溯材料，`assessment.ts` 与角色输出校验执行等级上限。 |
 | 活动尝试、占用时长、剩余预算、重试次数 | `schedule-view.ts` 从相同日志归约的调度视图 | `Scheduler` 按序消费。不确定的旧进程保留占用直到确认终止。 |
 | 写锁、活动令牌与进程归属 | 工作区锁、writer 内存、后端 owner 收据 | 令牌绑定工作区、运行、角色、尝试与租约代次。重开后按事件和收据恢复。 |
 | 评分、提示词和模型输出约束 | `core/rules`、`core/prompts`、`contracts/src/roles` | 新运行固定有效规则，`work-order.ts` 选择各角色能看到的数据并固定提示词和 schema 指纹。旧运行依据自己的 pin。 |
@@ -61,7 +61,7 @@ flowchart LR
 | 页面、设计变量、展示标签与交互 | renderer 的页面与 tabs、`styles.css`、`ui.tsx`、`labels.ts` | 窗口通过 `RadarApi` 获取数据。界面改变由 renderer 测试检查，桥接改变再运行生产窗口自检。 |
 | 研究规则、角色输出与评分 | `contracts/src/roles`、core 的规则文件、提示词与角色校验 | 规则版本随运行固定。检查旧日志、评分、工作指令及模型 schema 指纹。 |
 | 用户 API、回执与事件格式 | `contracts/src/api.ts`、`desktop-ipc.ts`、`events.ts`、`schedule.ts` | main 在 IPC 边界校验值，preload 实现公开通道。变更同时验证真实入口与使用同一契约的演示入口。 |
-| 外部代理补证 | `contracts/src/relay.ts` 定义严格的返回格式、请求、预览与 IPC 结果。`core/prompts/relay-v1.json` 通过两个占位填充。桌面 main/preload 与 `mock-api` 提供相同的四个方法。 | 用户从受信窗口确认预览并通过原有能力检查后，调度器提交。角色只读该次工作单获准的证据，跨运行读取还须命中子运行的冻结清单。演示与生产共用选题、校验、来源投影和 E2 上限。 |
+| 外部代理补证 | `contracts/src/relay.ts` 定义 v1 请求、回复、预览和 IPC 结果。新请求优先取卡片的关键缺口与最便宜验证。`relay-text.ts` 处理选题所用的文本和近义比较，`relay-pages.ts` 按题关联公开页面。`core/prompts/relay-v1.json` 填入请求 JSON 和回复 schema。桌面 main/preload 与 `mock-api` 提供相同的四个方法。 | 用户从受信窗口确认预览并通过原有能力检查后，调度器提交。角色只读该次工作单获准的证据，跨运行读取还须命中子运行的冻结清单。演示与生产共用选题、校验、来源投影和 E2 上限。 |
 | 持久化、缓存与状态推导 | `store.ts`、`writer.ts`、`read-model.ts` 和相应归约函数 | 测试追加、断点恢复、幂等和连续重放。桌面偏好及能力报告的可替换元数据走同一原子写入口。 |
 | 运行配置、环境与身份 | 运行配置在 `contracts/src/domain.ts`，CLI 发现和子进程环境在 backend 的 `process.ts`，workspace 标识在 DesktopHost 打开工作区时核对 | 运行开始固定配置。能力开关由契约从检查明细推导，工作令牌仅能使用已授予的租约。 |
 | 错误、重试和诊断 | `contracts/src/failure.ts`、backend 的 `protocol.ts` 和 `stderr.ts`、core 的调度器 | 公开分类、诊断脱敏、阶段重试与文件共享冲突的重试各有独立调用边界。按层运行协议、调度或存储用例。 |

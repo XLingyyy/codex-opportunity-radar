@@ -172,6 +172,17 @@ export function copyText(text: string): boolean {
   }
 }
 
+/**
+ * Requests since T09a repeat the full research subject inside every `find`.
+ * The card shows the subject once, so each question only shows the fact to check.
+ */
+export function questionFact(find: string): string {
+  const marker = '，待核事实「';
+  const at = find.indexOf(marker);
+  if (at < 0) return find;
+  return find.slice(at + marker.length).replace(/」。?$/u, '');
+}
+
 function RequestCard({
   api,
   request,
@@ -204,11 +215,14 @@ function RequestCard({
         <span className="secondary">生成于 {formatClock(request.created_at)}</span>
         <span className="mono secondary">{request.request_id}</span>
       </div>
+      <p className="relay-subject">
+        <span className="secondary">调研对象</span> {request.subject}
+      </p>
       <ol className="relay-questions">
         {request.questions.map((q) => (
           <li key={q.question_id}>
             <div>
-              <span className="mono">{q.question_id}</span> {q.find}
+              <span className="mono">{q.question_id}</span> {questionFact(q.find)}
             </div>
             <div className="secondary">
               {ORIGIN_LABEL[q.origin]}：{q.why}
@@ -395,7 +409,7 @@ function ImportBox({
                     <span className="mono">{o.row_id}</span>
                     <Chip tone="gray">{EVIDENCE_TYPE_LABEL[ob.proposed_type]}</Chip>
                     {o.already_frozen && <Chip tone="gray">已在原快照中</Chip>}
-                    {q && <span className="secondary">{q.find}</span>}
+                    {q && <span className="secondary">{questionFact(q.find)}</span>}
                   </label>
                   <blockquote>{ob.excerpt}</blockquote>
                   <div className="secondary">

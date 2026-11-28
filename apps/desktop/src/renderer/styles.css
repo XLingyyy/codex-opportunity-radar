@@ -1571,6 +1571,10 @@ textarea.input {
 .relay-head h3 {
   margin: 0;
 }
+.relay-subject {
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
 .relay-questions {
   margin: 0;
   padding-left: 20px;
