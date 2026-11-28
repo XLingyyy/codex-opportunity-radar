@@ -11,7 +11,8 @@
     "./projection": {
       "types": "./dist/projection.d.ts",
       "import": "./dist/projection.js"
-    }
+    },
+    "./rules/*.json": "./rules/*.json"
   },
   "dependencies": {
     "@radar/contracts": "0.1.0",

@@ -26,7 +26,7 @@ import {
 } from '@radar/contracts';
 import { contains, attemptDirectory } from './sandbox.js';
 import type { AppServerClient } from './client.js';
-import { AppServerBackend } from './backend.js';
+import type { AppServerBackend } from './backend.js';
 import { cliVersion, command, codexEnv, nodeModeEnv, runFile, type Command } from './process.js';
 import {
   BackendError,
@@ -345,7 +345,8 @@ export function capabilityGates(checks: Check[]) {
     independent_review: analysis && pass('review_scope'),
   };
 }
-async function exercise(
+export async function exerciseBackend(
+  Backend: typeof AppServerBackend,
   workspace: string,
   mode: 'probe' | 'smoke',
   requested?: Command,
@@ -452,7 +453,7 @@ async function exercise(
     const endpoint = await run.store.listen(desktop?.socketParent ?? tmpdir());
     const { binding, token } = run;
     const items: Wire[] = [];
-    backend = new AppServerBackend({
+    backend = new Backend({
       command: cmd,
       probeCliVersion: protocol.version,
       workspace: scratch.path,
@@ -579,7 +580,7 @@ async function exercise(
         stage_id: 'launch-research',
         variant: 'd2',
       };
-      const offline = new AppServerBackend({
+      const offline = new Backend({
         probeCliVersion: protocol.version,
         workspace: scratch.path,
         workspaceRoot: desktop ? scratch.path : workspace,
@@ -638,13 +639,3 @@ async function exercise(
   return { report: capabilitySchema.parse(report), success };
 }
 export const capabilityCheckNames = Object.keys(impacts);
-export async function runCapabilityProbe(
-  workspace: string,
-  cmd?: Command,
-  desktop?: { socketParent: string },
-) {
-  return (await exercise(workspace, 'probe', cmd, undefined, desktop)).report;
-}
-export async function runSmoke(workspace: string, onEvent: (e: Envelope) => void, cmd?: Command) {
-  return (await exercise(workspace, 'smoke', cmd, onEvent)).success;
-}

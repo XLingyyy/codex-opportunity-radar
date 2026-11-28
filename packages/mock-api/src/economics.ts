@@ -1,5 +1,5 @@
-import rulesData from '../../core/rules/default-v1.json' with { type: 'json' };
-import currentRulesData from '../../core/rules/default-v2.json' with { type: 'json' };
+import rulesData from '@radar/core/rules/default-v1.json' with { type: 'json' };
+import currentRulesData from '@radar/core/rules/default-v2.json' with { type: 'json' };
 import research from '../../../fixtures/economics-research.json' with { type: 'json' };
 import {
   stageForRole,

@@ -1,10 +1,10 @@
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import type { Binding, CapabilityReport } from '@radar/contracts';
 import type { AppServerClient } from './client.js';
 import { BackendError, type Wire } from './protocol.js';
 
-export const gatewayPath = fileURLToPath(new URL('../../gateway/dist/stdio.js', import.meta.url));
+export const gatewayPath = createRequire(import.meta.url).resolve('@radar/gateway/stdio');
 export const gatewayTools = ['read_evidence', 'report_gap', 'request_finish', 'submit_evidence'];
 export type Inventory = {
   config: Wire;

@@ -29,9 +29,9 @@ flowchart LR
 | --- | --- | --- |
 | `packages/contracts` | 包主入口提供 Zod 模式、事件载荷、角色输出、运行配置和 `RadarApi`。`/ipc` 提供本地二进制帧协议。 | 领域契约可在浏览器使用。只有帧编码依赖 Node。旧日志按事件版本读取。 |
 | `packages/core` | `WorkspaceWriter` 管持久化和租约，`Scheduler` 管预算、恢复与阶段推进，`/projection` 提供可在浏览器执行的读模型。 | 业务运算由投影、证据、评分和输出验证代码拥有。真实适配器和用户界面通过公开入口使用这些规则。 |
-| `packages/codex-backend` | `CodexWorkerLauncher`、`AppServerBackend`、探针与进程所有权；协议按 CLI 版本选择。 | probe 的能力判定与运行时检查共同约束可启动阶段。已登记的两份协议快照各自对应真实版本。 |
+| `packages/codex-backend` | `CodexWorkerLauncher`、`AppServerBackend`、探针与进程所有权；协议按 CLI 版本选择。通过 `@radar/gateway/stdio` 解析子进程入口。 | probe 的能力判定与运行时检查共同约束可启动阶段。已登记的两份协议快照各自对应真实版本。 |
 | `packages/gateway` | MCP 工具目录与 `forwardTool`，将角色请求交给本地 writer。 | 权限、幂等和持久回执由 writer 验证；网关不持有业务状态。 |
-| `packages/mock-api` | `createMockApi` 与固定演示数据，运行在开发预览与测试中。 | 回放走真实投影，合成执行和计时归演示包。 |
+| `packages/mock-api` | `createMockApi` 与固定演示数据，运行在开发预览与测试中。 | 回放走真实投影，合成执行和计时归演示包，固定规则通过 `@radar/core/rules/*.json` 读取。 |
 | `apps/desktop` | main 组装会话和 IPC，preload 暴露 `RadarApi`，renderer 通过 `loadApi` 获取它。 | 文件和进程权限止于主进程。组件只消费 API 视图，设计变量在 `styles.css`，共享控件在 `ui.tsx`。 |
 
 ## 持久状态和派生状态

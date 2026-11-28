@@ -30,7 +30,7 @@ import {
   webMode,
   type InventoryView,
 } from './policy.js';
-import { capabilityGates, runCapabilityProbe } from './probe.js';
+import { capabilityGates, exerciseBackend } from './probe.js';
 
 export type Profile = RunConfig['profiles']['surfer'];
 export interface AttemptInput {
@@ -574,4 +574,16 @@ export class AppServerBackend implements CodexBackend {
       throw error;
     }
   }
+}
+
+export async function runCapabilityProbe(
+  workspace: string,
+  cmd?: Command,
+  desktop?: { socketParent: string },
+) {
+  return (await exerciseBackend(AppServerBackend, workspace, 'probe', cmd, undefined, desktop))
+    .report;
+}
+export async function runSmoke(workspace: string, onEvent: (e: Envelope) => void, cmd?: Command) {
+  return (await exerciseBackend(AppServerBackend, workspace, 'smoke', cmd, onEvent)).success;
 }
