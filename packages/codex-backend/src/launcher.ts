@@ -171,9 +171,11 @@ export class CodexWorkerLauncher implements WorkerLauncher {
     return a.stopped;
   }
   confirmedStopped(b: Binding) {
-    if (this.active.has(b.attempt_id)) return false;
+    const ownerPath = this.path(b);
+    // A stop confirmation also releases the recovery helper's workspace handles.
+    if (this.active.has(b.attempt_id) || this.checking.has(ownerPath)) return false;
     try {
-      const owner: Owner = JSON.parse(readFileSync(this.path(b), 'utf8'));
+      const owner: Owner = JSON.parse(readFileSync(ownerPath, 'utf8'));
       if (owner.host !== hostname()) return false;
       if (owner.stopped === true) return true;
       if (!Number.isSafeInteger(owner.pid) || owner.pid! <= 0) return false;
@@ -186,11 +188,8 @@ export class CodexWorkerLauncher implements WorkerLauncher {
       )
         return false;
       if (existsSync(receipt)) return readFileSync(receipt, 'utf8') === String(owner.pid);
-      if (
-        !this.checking.has(receipt) &&
-        readFileSync(receipt + '.armed', 'utf8') === String(owner.pid)
-      ) {
-        this.checking.add(receipt);
+      if (readFileSync(receipt + '.armed', 'utf8') === String(owner.pid)) {
+        this.checking.add(ownerPath);
         void jobIsEmpty(this.options.workspace, receipt)
           .then((empty) => {
             // The attempt may now have a different owner. Publish only this job's proof.
@@ -201,7 +200,7 @@ export class CodexWorkerLauncher implements WorkerLauncher {
             // Another monitor or recovering launcher can publish the same receipt first.
             if (e.code !== 'EEXIST') this.options.onError?.(b, e);
           })
-          .finally(() => this.checking.delete(receipt));
+          .finally(() => this.checking.delete(ownerPath));
       }
       return false;
     } catch {

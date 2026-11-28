@@ -1005,7 +1005,7 @@ describe.each([
           wait,
         );
         expect(alive(grandchild)).toBe(false);
-        expect(recovered.confirmedStopped(b)).toBe(true);
+        await vi.waitFor(() => expect(recovered.confirmedStopped(b)).toBe(true), wait);
       } finally {
         scheduler.close();
         writer.close();
@@ -1040,6 +1040,20 @@ describe.each([
       writeFileSync(receipt, String(process.pid));
       expect(launcher.confirmedStopped(binding)).toBe(true);
     });
+
+    it('finishes its native query before confirming a recovered attempt has stopped', async () => {
+      const { launcher, owner, path, receipt } = recordOwner(process.pid);
+      writeFileSync(receipt + '.armed', String(owner.pid));
+      expect(launcher.confirmedStopped(binding)).toBe(false);
+      writeFileSync(path, JSON.stringify({ ...owner, stopped: true }));
+      const confirmedDuringQuery = launcher.confirmedStopped(binding);
+      await vi.waitFor(() => expect(readFileSync(receipt, 'utf8')).toBe(String(owner.pid)), {
+        timeout: 12000,
+      });
+      expect(confirmedDuringQuery).toBe(false);
+      expect(launcher.confirmedStopped(binding)).toBe(true);
+      expect(readdirSync(root).filter((name) => name.startsWith('.job-'))).toEqual([]);
+    }, 15000);
 
     it('keeps a recovered empty job separate from a replacement owner', async () => {
       const { launcher, owner, path, receipt } = recordOwner(process.pid);
