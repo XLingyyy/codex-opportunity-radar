@@ -1,5 +1,5 @@
 import { rmSync } from 'node:fs';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { WorkspaceWriter, emptyProjection, project } from '@radar/core';
 import { evidenceAckSchema } from '@radar/contracts';
 
@@ -12,6 +12,7 @@ beforeEach(() => {
   ({ dir, store, token } = createWorkspace());
 });
 afterEach(() => {
+  vi.useRealTimers();
   store.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -39,6 +40,29 @@ it('recovers two exact committed ACKs and sources after reopen and lost response
   store = WorkspaceWriter.open(dir);
   expect(store.replay(project, emptyProjection()).evidence.size).toBe(2);
 });
+it('isolates returned evidence and reads only new committed events after grant', () => {
+  const reads = vi.spyOn(store, 'readFrom');
+  const replay = vi.spyOn(store, 'replay');
+  const { evidence_id } = evidenceAckSchema.parse(
+    submit({
+      ...proposal,
+      proposed_type: 'pain_signal',
+      excerpt: 'original',
+      buyer_voice: { kind: 'reason', quote: 'original' },
+    }),
+  );
+  function read() {
+    return store.submit(token, 'read_evidence', { id: evidence_id }) as {
+      model_proposal: { buyer_voice: { quote: string } };
+    };
+  }
+  read().model_proposal.buyer_voice.quote = 'changed';
+  expect(read().model_proposal.buyer_voice.quote).toBe('original');
+  expect(replay).not.toHaveBeenCalled();
+  expect(reads.mock.calls.length).toBeGreaterThan(0);
+  expect(reads.mock.calls.every(([seq]) => seq > 1)).toBe(true);
+});
+
 it('returns the original receipt for equivalent reordered input and conflicts on different content or tool', () => {
   const first = submit(proposal);
   expect(submit(Object.fromEntries(Object.entries(proposal).reverse()))).toEqual(first);
@@ -136,6 +160,23 @@ it('tracks gaps and completion requests without advancing the stage; rejects cro
     /reference/,
   );
 });
+it('rebuilds the rolling window on reopen and releases exactly the expiring slot', () => {
+  const start = Date.UTC(2030, 0, 1);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(start);
+  submit(proposal);
+  vi.setSystemTime(start + 1000);
+  for (let i = 1; i < 30; i++) submit({ ...proposal, idempotency_key: 'recent-' + i });
+  store.close();
+  store = WorkspaceWriter.open(dir);
+  token = store.grant({ ...binding, attempt_id: 'renewed', lease_generation: 2 });
+  vi.setSystemTime(start + 59_999);
+  expect(() => submit(proposal)).toThrow(/rate limit/);
+  vi.setSystemTime(start + 60_000);
+  expect(submit(proposal)).toHaveProperty('evidence_id');
+  expect(() => submit({ ...proposal, idempotency_key: 'over' })).toThrow(/rate limit/);
+});
+
 it('enforces the rolling rate limit across calls, allowing ACK retries at the limit', () => {
   const first = submit(proposal);
   for (let i = 1; i < 30; i++) submit({ ...proposal, idempotency_key: 'rate-' + i });

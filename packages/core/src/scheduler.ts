@@ -18,6 +18,7 @@ import {
   type StageState,
   type SurfResult,
 } from '@radar/contracts';
+import { followEvents } from './read-model.js';
 import { WorkspaceWriter } from './writer.js';
 import {
   budgetActiveTime,
@@ -91,7 +92,7 @@ function waitingRetry(attempt: Attempt) {
 }
 export class StageRetryError extends Error {}
 export class Scheduler {
-  private readonly views = new Map<WorkspaceWriter, View>();
+  private readonly views = new Map<WorkspaceWriter, () => View>();
   private readonly limit: number;
   private readonly now: () => number;
   private timer?: ReturnType<typeof setTimeout>;
@@ -121,9 +122,12 @@ export class Scheduler {
     this.tick();
   }
   private view(writer: WorkspaceWriter) {
-    const state = this.views.get(writer) ?? emptySchedule();
-    this.views.set(writer, state);
-    return applyEvents(state, writer.readFrom(state.lastSeq + 1));
+    let read = this.views.get(writer);
+    if (!read) {
+      read = followEvents(writer, emptySchedule, applyEvents);
+      this.views.set(writer, read);
+    }
+    return read();
   }
   private writer(workspace: string) {
     if (this.closed || !Object.hasOwn(this.writers, workspace))

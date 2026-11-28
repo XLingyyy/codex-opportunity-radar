@@ -1,3 +1,4 @@
+export { followProjection } from './read-model.js';
 export { writeJsonAtomically } from './atomic-json.js';
 export { scopedKey, readWorkspaceManifest } from './store.js';
 export type { EventStore, Append } from './store.js';

@@ -41,8 +41,7 @@ import {
   prepareRun,
   opportunityDetail,
   manualTasks,
-  emptyProjection,
-  project,
+  followProjection,
   type WorkerLauncher,
 } from '@radar/core';
 import { Capabilities } from './capabilities.js';
@@ -67,7 +66,7 @@ interface Session {
   writer: WorkspaceWriter;
   scheduler: Scheduler;
   launcher: Launcher;
-  view: ReturnType<typeof emptyProjection>;
+  readView: ReturnType<typeof followProjection>;
 }
 export class DesktopHost implements RadarApi {
   private recent: RecentWorkspaces;
@@ -98,7 +97,7 @@ export class DesktopHost implements RadarApi {
     return this.session ? info(this.session.entry) : null;
   }
   async getMarketPreference() {
-    return structuredClone(this.current().view.marketPreference);
+    return structuredClone(this.current().readView().marketPreference);
   }
   async setMarketPreference(input: MarketPreference | null) {
     const s = this.current();
@@ -151,12 +150,8 @@ export class DesktopHost implements RadarApi {
       try {
         const identity = join(directory, 'workspace-id.json');
         // Historical runs already carry the identity needed to settle recovered attempts.
-        const history = writer.readFrom(1);
-        const prior = history.find((e) => e.event_type === 'RunScheduled')?.payload;
-        const legacy =
-          prior && typeof prior === 'object' && !Array.isArray(prior)
-            ? prior.workspace_id
-            : undefined;
+        const readView = followProjection(writer);
+        const legacy = readView().scheduledWorkspaceId;
         const workspace_id = idSchema.parse(
           existsSync(identity)
             ? JSON.parse(readFileSync(identity, 'utf8'))
@@ -165,11 +160,7 @@ export class DesktopHost implements RadarApi {
         if ((expected && expected !== workspace_id) || (legacy && legacy !== workspace_id))
           throw new UserError('工作区标识不匹配');
         if (!existsSync(identity)) writeJsonAtomically(identity, workspace_id);
-        const view = history.reduce(project, emptyProjection());
-        writer.onAppend((event) => {
-          project(view, event);
-          this.options.log?.(event.event_type, event.event_id);
-        });
+        writer.onAppend((event) => this.options.log?.(event.event_type, event.event_id));
         mkdirSync(this.options.data, { recursive: true, mode: 0o700 });
         const endpoint = await writer.listen(this.options.data);
         const options: LauncherOptions = {
@@ -189,7 +180,7 @@ export class DesktopHost implements RadarApi {
         scheduler = new Scheduler({ [workspace_id]: writer }, launcher, { concurrency: 3 });
         const entry = { workspace_id, path: directory, last_opened_at: new Date().toISOString() };
         this.recent.remember(entry);
-        this.session = { entry, writer, scheduler, launcher, view };
+        this.session = { entry, writer, scheduler, launcher, readView };
         return info(entry);
       } catch (error) {
         scheduler?.close();
@@ -208,13 +199,13 @@ export class DesktopHost implements RadarApi {
     s.writer.close();
   }
   async listOpportunities() {
-    return structuredClone([...this.current().view.opportunities.values()]);
+    return structuredClone([...this.current().readView().opportunities.values()]);
   }
   async getOpportunity(id: string) {
-    return structuredClone(opportunityDetail(this.current().view, id));
+    return structuredClone(opportunityDetail(this.current().readView(), id));
   }
   async getRun(id: string) {
-    return structuredClone(this.current().view.runs.get(id) ?? null);
+    return structuredClone(this.current().readView().runs.get(id) ?? null);
   }
   async createRun(input: RunConfig) {
     return this.startRun(input);
@@ -230,9 +221,9 @@ export class DesktopHost implements RadarApi {
       s.launcher.updateCapability(cache.report, cache.cmd);
       if (!cache.report.enabled?.research || !capabilityGates(cache.report.checks).research)
         throw new UserError('请先在‘能力与权限’中完成检查');
-      const { config, opportunity } = prepareRun(s.view, input);
+      const { config, opportunity } = prepareRun(s.readView(), input);
       const id = s.scheduler.start(s.entry.workspace_id, config, {}, opportunity);
-      return structuredClone(s.view.runs.get(id)!);
+      return structuredClone(s.readView().runs.get(id)!);
     });
   }
   private economics<T>(read: (s: Session) => T) {
@@ -244,21 +235,21 @@ export class DesktopHost implements RadarApi {
     }
   }
   async getOperatingParameters(id: string, version?: string | null) {
-    return this.economics((s) => operatingParameters(s.view, id, version));
+    return this.economics((s) => operatingParameters(s.readView(), id, version));
   }
   async saveOperatingParameters(id: string, input: ParameterSnapshot) {
     const parsed = parameterSnapshotSchema.safeParse(input);
     if (!parsed.success) throw new UserError('参数无效');
     const { version, ...set } = parsed.data;
     return this.economics((s) => {
-      checkParameterVersion(s.view, id, version);
+      checkParameterVersion(s.readView(), id, version);
       const event = s.writer.append({
         stream_id: id,
         event_type: 'OperatingParametersSaved',
         payload: set,
         idempotency_key: randomUUID(),
       });
-      return operatingParameters(s.view, id, event.event_id);
+      return operatingParameters(s.readView(), id, event.event_id);
     });
   }
   async recalculateEconomics(id: string, version: string | null) {
@@ -267,38 +258,38 @@ export class DesktopHost implements RadarApi {
     );
   }
   async getEconomicsHistory(id: string) {
-    return this.economics((s) => economicsHistory(s.view, id));
+    return this.economics((s) => economicsHistory(s.readView(), id));
   }
   async retryStage(id: string) {
     const s = this.current();
-    if (!s.view.runs.has(id)) throw new UserError('找不到运行');
+    if (!s.readView().runs.has(id)) throw new UserError('找不到运行');
     try {
       s.scheduler.retryStage(s.entry.workspace_id, id);
     } catch (error) {
       if (error instanceof StageRetryError) throw new UserError(error.message);
       throw error;
     }
-    return structuredClone(s.view.runs.get(id)!);
+    return structuredClone(s.readView().runs.get(id)!);
   }
   async cancelRun(id: string) {
     const s = this.current();
     s.scheduler.cancel(s.entry.workspace_id, id);
-    return structuredClone(s.view.runs.get(id)!);
+    return structuredClone(s.readView().runs.get(id)!);
   }
   subscribeRun(id: string, listener: (event: Envelope) => void) {
     const s = this.current();
-    if (!s.view.runs.has(id)) throw new UserError('找不到运行');
+    if (!s.readView().runs.has(id)) throw new UserError('找不到运行');
     return s.writer.onAppend((event) => {
       if (event.stream_id === id) listener(eventSchema.parse(event));
     });
   }
   async listManualTasks(id?: string) {
-    return structuredClone(manualTasks(this.current().view, id));
+    return structuredClone(manualTasks(this.current().readView(), id));
   }
   async submitMaterial(input: ManualMaterial) {
     const s = this.current(),
       material = materialSchema.parse(input),
-      task = s.view.tasks.get(material.task_id);
+      task = s.readView().tasks.get(material.task_id);
     if (task?.status !== 'pending') throw new UserError('补料任务不存在或已提交');
     const event = s.writer.append({
       stream_id: task.run_id,
@@ -311,9 +302,9 @@ export class DesktopHost implements RadarApi {
   async recordDecision(input: Decision) {
     const s = this.current(),
       decision = decisionSchema.parse(input),
-      item = s.view.opportunities.get(decision.opportunity_id);
+      item = s.readView().opportunities.get(decision.opportunity_id);
     if (!item) throw new UserError('找不到机会');
-    const error = decisionError(s.view, item, decision.action);
+    const error = decisionError(s.readView(), item, decision.action);
     if (error) throw new UserError(error);
     const event = s.writer.append({
       stream_id: item.latest_run_id ?? item.opportunity_id,

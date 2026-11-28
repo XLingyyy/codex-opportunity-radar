@@ -41,6 +41,7 @@ export { computeMetrics } from './metrics.js';
 import { intakeAssessment } from './assessment.js';
 export function emptyProjection() {
   return {
+    scheduledWorkspaceId: null as string | null,
     parameters: new Map<string, Map<string, ParameterSnapshot>>(),
     currentParameterVersion: new Map<string, string>(),
     recalculationReads: new Set<string>(),
@@ -213,6 +214,7 @@ export function project(view: Projection, event: Envelope): Projection {
           ? eventPayloads.RunScheduled.parse(event.payload)
           : null;
       const item = plan?.run ?? eventPayloads.RunCreated.parse(event.payload);
+      if (plan) view.scheduledWorkspaceId ??= plan.workspace_id;
       if (item.run_id !== event.stream_id || view.runs.has(item.run_id))
         throw new Error('Invalid run identity');
       if (plan?.new_opportunity) {

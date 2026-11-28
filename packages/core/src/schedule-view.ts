@@ -49,7 +49,6 @@ export function emptySchedule() {
     runs: new Map<string, ScheduledRun>(),
     attempts: new Map<string, Attempt>(),
     limited: false,
-    lastSeq: 0,
   };
 }
 export function applyEvents(state: ReturnType<typeof emptySchedule>, events: Envelope[]) {
@@ -57,7 +56,6 @@ export function applyEvents(state: ReturnType<typeof emptySchedule>, events: Env
   for (const raw of events) {
     const event = historicalEvent(raw);
     project(view, event);
-    state.lastSeq = event.seq;
     if (event.event_type === 'QueueResumed') state.limited = false;
     if (event.event_type === 'RunScheduled') {
       const plan = scheduleEvents.RunScheduled.parse(event.payload);
