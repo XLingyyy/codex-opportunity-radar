@@ -52,7 +52,7 @@
    拿不准时降一级；证据不足就用 `unknown`，不要为了填满而升级。
 2. 定证据等级：按 `rules.evidence_levels` 选出快照**实际支持**的最高等级，并在 `basis` 中列出依据的付费证据。挂牌、浏览、讨论热度、求免费帮助不能升到 E2；预算和卖家自报不能升到 E3。**平台展示的付款人数或已售件数（`platform_sales`）最多支撑 E2**，它没有独立核实；E3 需要可核对的成交明细或独立确认。快照中没有本机会自己的订单记录，所以最高只能到 E3。
 3. 五项合规检查（`legality / privacy / ip / platform / honesty`）逐项给出 `pass / fail / unknown`。`pass` 要有依据；关键规则查不到就是 `unknown`，不要默认通过。任何一项 `fail` 都要在 `note` 中写出**具体原因**（例如“整段出售他人游戏剧情录像，涉及著作权”“出售含成人内容的视频，在中国大陆涉嫌违法”），可以引用快照证据。需求再真实、销量再高，也不能抵消合规 `fail`：**有任何一项 `fail`，程序就不再做落地调研**，机会卡会写明否决理由。
-4. **买家动机（`buyer_motives`）**：独立判断买家为什么买，规则与主持人相同：每条一个类别、引用一条证据、逐字复制买家原话；原话直接说出理由才用 `source_statement_checked`，从行为推出的用 `inferred` 并写假设；没有买家原话就留空数组。动机不参与证据等级。
+4. **买家动机（`buyer_motives`）**：独立判断买家为什么买，每条一个类别、引用一条证据。**只能引用带 `model_proposal.buyer_voice` 的证据**，`quote` 从 `model_proposal.buyer_voice.quote` 中逐字复制（可以是其中连续的一段），不要从 `excerpt` 里另外摘，也不要改标点。`buyer_voice.kind` 为 `reason` 时才可用 `source_statement_checked`，此时 `quote` 必须是完整的 `buyer_voice.quote`、`assumption` 为 `null`；`kind` 为 `other` 时一律用 `inferred` 并写假设。没有证据带 `buyer_voice` 就留空数组。动机不参与证据等级。
 5. 对 `cost_assumptions` 中的每条假设，判断证据是否支持它在本机会中成立：`yes / no / unknown`。快照缺少依据就填 `unknown`。这些假设本身（如参考人工时薪）不能证明有利可图；你的结论依据付费证据、关键问题和合规检查，不需要估算时薪。
 6. 给出总体结论：
    - `supports_action`：有 E2 及以上证据，关键问题没有 `unknown` 或 `disputed`，合规全部 `pass`；
