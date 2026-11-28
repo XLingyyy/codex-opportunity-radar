@@ -30,7 +30,7 @@ $prompt | codex exec -C E:\codex-opportunity-radar -m gpt-6.2-astra -c 'model_re
 ## Review checklist after every Codex task
 
 1. Read the report, then look at the diff of the security-relevant code yourself.
-2. Run `npm test`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run typecheck:renderer` and `npm run test:renderer`.
+2. Run `npm run check:architecture` (dependency direction, cycles, browser boundary; see `docs/architecture/map.md`), `npm run build`, `npm test`, `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run typecheck:renderer` and `npm run test:renderer`.
 3. If anything under `packages/codex-backend` changed, run the real probe and smoke test. Use a workspace directory **outside `%TEMP%`**, then delete it afterwards:
    ```powershell
    npm run build
